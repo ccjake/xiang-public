@@ -2,10 +2,19 @@ import { useEffect, useRef } from 'react';
 import type { EntrancePhase, ThemeSurfaceHandle, ThemeSurfaceProps } from '../types';
 import type { WaterSceneHandle } from './waterScene';
 
-/** 入场镜头放大时画布被 CSS 拉伸，需要更高的渲染分辨率以保持清晰 */
-function pixelRatioFor(phase: EntrancePhase) {
+/**
+ * 按设备性能分级确定恒定渲染 DPR：
+ * - 移动端/低核设备上限 1.5（相比原先 fall/pull 阶段 3.0 减少 4 倍像素填充量）
+ * - 桌面设备上限 2.0，且入场全阶段保持恒定，彻底消除 pull → spawn 切分辨率重建帧缓冲卡顿
+ */
+function pixelRatioFor(_phase: EntrancePhase) {
   const dpr = window.devicePixelRatio || 1;
-  return phase === 'fall' || phase === 'pull' ? Math.min(dpr * 2, 3) : Math.min(dpr, 2);
+  const coarsePointer = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+  const smallViewport = Math.min(window.innerWidth, window.innerHeight) <= 520;
+  const cores = navigator.hardwareConcurrency ?? 8;
+  const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 8;
+  const isLowTier = coarsePointer || smallViewport || cores <= 4 || memory <= 4;
+  return isLowTier ? Math.min(dpr, 1.5) : Math.min(dpr, 2);
 }
 
 export function WaterSurface({

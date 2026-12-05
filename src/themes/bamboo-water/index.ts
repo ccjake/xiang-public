@@ -70,6 +70,20 @@ export const bambooWaterTheme: BoardTheme = {
   Surface: WaterSurface,
   preload: () => {
     void import('./waterScene');
+    const idle =
+      typeof window !== 'undefined' && 'requestIdleCallback' in window
+        ? (cb: () => void) =>
+            (window as Window & { requestIdleCallback: (fn: () => void) => void }).requestIdleCallback(cb)
+        : (cb: () => void) => setTimeout(cb, 250);
+    idle(() => {
+      void import('./stoneAssets').then(({ prewarmBaseStoneCpuCache }) => {
+        const coarse = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)').matches ?? false);
+        const small = typeof window !== 'undefined' && Math.min(window.innerWidth, window.innerHeight) <= 520;
+        const cores = typeof navigator !== 'undefined' ? (navigator.hardwareConcurrency ?? 8) : 8;
+        const isLowTier = coarse || small || cores <= 4;
+        prewarmBaseStoneCpuCache(isLowTier ? 192 : 256);
+      });
+    });
   },
 };
 

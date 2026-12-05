@@ -8,6 +8,10 @@
  * - 河石棋子：扁圆卵石几何 + 程序化石纹 + 阴刻字槽法线；每颗棋子随退水错落破水，
  *        破水瞬间在自身位置激起轻柔小涟漪、水线处亮起细腻弯月面、由顶向边带噪声收干，
  *        最后从刻槽深处渗出朱砂红/墨黑字迹，并无缝交接给方案 A 烘焙的 2D 贴图
+ * - 移动端与低性能设备优化：
+ *   1. 自适应性能档位（动态调整离屏折射 RT 比例、卵石面数、活跃涟漪上限与水下采样数）
+ *   2. 分帧渐进预热与贴图烘焙（每帧只做 1 项微任务，将原第 10 帧 0.8~2s 卡顿彻底打散至 fall/pull 3.65s 窗口）
+ *   3. 最小着色器变体编译（仅编译 5 个唯一材质对象而非全盘 41 个对象）与零冗余 resize 重分配
  */
 
 import * as THREE from 'three';
@@ -33,18 +37,22 @@ import {
   type WaterLeaf,
 } from './entrance';
 import {
+  ALL_XIANGQI_FACES,
   STONE_LIGHT_CONFIG,
   STONE_SVG_RADIUS,
-  bakeStoneSprites,
   createBaseStoneMaps,
   createCarvedFaceTextures,
+  createIncrementalStoneBaker,
   createPebbleGeometry,
   createPondEnvMap,
   createRiverStoneMaterial,
   createStoneShadowTexture,
   getCachedStoneSprites,
+  type BaseStoneMaps,
   type CarvedFaceTextures,
+  type IncrementalStoneBaker,
   type PieceSide,
+  type RiverStoneMaterial,
   type StoneShaderUniforms,
 } from './stoneAssets';
 
@@ -74,8 +82,76 @@ const LEAF_REST_Y = -0.15;
 
 /** 卵石微扰几何变体数量（兼顾自然差异与绘制批处理效率） */
 const PEBBLE_VARIANTS = 6;
-/** 开场前几帧留给落叶，之后才做着色器预编译 */
-const WARMUP_FRAME = 10;
+/** 前 3 帧优先保证首屏落叶顺滑渲染，之后开始分帧渐进预热 */
+const PREP_START_FRAME = 3;
+
+interface SurfacePerfProfile {
+  isMobile: boolean;
+  isLowTier: boolean;
+  rtScale: number;
+  antialias: boolean;
+  stoneTexSize: number;
+  spriteSize: number;
+  pebbleSegments: number;
+  pebbleDomeSteps: number;
+  maxActiveRipples: number;
+  underwaterBlur: number;
+  settledFrameStride: number;
+}
+
+function detectPerfProfile(): SurfacePerfProfile {
+  if (typeof window === 'undefined') {
+    return {
+      isMobile: false,
+      isLowTier: false,
+      rtScale: 0.78,
+      antialias: true,
+      stoneTexSize: 256,
+      spriteSize: 192,
+      pebbleSegments: 36,
+      pebbleDomeSteps: 14,
+      maxActiveRipples: 24,
+      underwaterBlur: 1,
+      settledFrameStride: 2,
+    };
+  }
+  const coarsePointer = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+  const smallViewport = Math.min(window.innerWidth, window.innerHeight) <= 520;
+  const isMobile = coarsePointer || smallViewport;
+  const cores = navigator.hardwareConcurrency ?? 8;
+  const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 8;
+  const isLowTier = isMobile || cores <= 4 || memory <= 4;
+
+  if (isLowTier) {
+    return {
+      isMobile,
+      isLowTier: true,
+      rtScale: 0.62,
+      antialias: !isMobile,
+      stoneTexSize: 192,
+      spriteSize: 160,
+      pebbleSegments: 28,
+      pebbleDomeSteps: 11,
+      maxActiveRipples: 12,
+      underwaterBlur: 0,
+      settledFrameStride: 3,
+    };
+  }
+
+  return {
+    isMobile: false,
+    isLowTier: false,
+    rtScale: 0.78,
+    antialias: true,
+    stoneTexSize: 256,
+    spriteSize: 192,
+    pebbleSegments: 36,
+    pebbleDomeSteps: 14,
+    maxActiveRipples: 24,
+    underwaterBlur: 1,
+    settledFrameStride: 2,
+  };
+}
 
 export interface WaterSceneHandle {
   setPhase(phase: EntrancePhase): void;
@@ -113,124 +189,130 @@ function svgToWorld(x: number, y: number) {
   return new THREE.Vector3((x - SVG_CENTER_X) / SVG_UNIT, 0, (y - SVG_CENTER_Y) / SVG_UNIT);
 }
 
-/** 程序化绘制真实感竹叶贴图：披针形叶身、平行叶脉、中脉、斑点与枯黄叶尖 */
+let cachedLeafCanvas: HTMLCanvasElement | null = null;
+
+/** 程序化绘制真实感竹叶贴图：披针形叶身、平行叶脉、中脉、斑点与枯黄叶尖（画布模块级缓存） */
 function createLeafTexture(): THREE.CanvasTexture {
-  const w = 512;
-  const h = 112;
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const g = canvas.getContext('2d')!;
-  const cy = h / 2;
+  if (!cachedLeafCanvas) {
+    const w = 512;
+    const h = 112;
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const g = canvas.getContext('2d')!;
+    const cy = h / 2;
 
-  const outline = new Path2D();
-  outline.moveTo(20, cy);
-  outline.bezierCurveTo(110, cy - 50, 330, cy - 34, 506, cy - 1);
-  outline.bezierCurveTo(330, cy + 30, 110, cy + 46, 20, cy);
-  outline.closePath();
+    const outline = new Path2D();
+    outline.moveTo(20, cy);
+    outline.bezierCurveTo(110, cy - 50, 330, cy - 34, 506, cy - 1);
+    outline.bezierCurveTo(330, cy + 30, 110, cy + 46, 20, cy);
+    outline.closePath();
 
-  g.strokeStyle = '#6b7f3a';
-  g.lineWidth = 5;
-  g.lineCap = 'round';
-  g.beginPath();
-  g.moveTo(3, cy + 3);
-  g.quadraticCurveTo(12, cy + 1, 24, cy);
-  g.stroke();
+    g.strokeStyle = '#6b7f3a';
+    g.lineWidth = 5;
+    g.lineCap = 'round';
+    g.beginPath();
+    g.moveTo(3, cy + 3);
+    g.quadraticCurveTo(12, cy + 1, 24, cy);
+    g.stroke();
 
-  g.save();
-  g.clip(outline);
+    g.save();
+    g.clip(outline);
 
-  const body = g.createLinearGradient(0, 0, w, 0);
-  body.addColorStop(0, '#2c652c');
-  body.addColorStop(0.35, '#3d873a');
-  body.addColorStop(0.75, '#589944');
-  body.addColorStop(1, '#a1a34e');
-  g.fillStyle = body;
-  g.fillRect(0, 0, w, h);
+    const body = g.createLinearGradient(0, 0, w, 0);
+    body.addColorStop(0, '#2c652c');
+    body.addColorStop(0.35, '#3d873a');
+    body.addColorStop(0.75, '#589944');
+    body.addColorStop(1, '#a1a34e');
+    g.fillStyle = body;
+    g.fillRect(0, 0, w, h);
 
-  const edges = g.createLinearGradient(0, 0, 0, h);
-  edges.addColorStop(0, 'rgba(12,36,14,0.5)');
-  edges.addColorStop(0.42, 'rgba(12,36,14,0)');
-  edges.addColorStop(0.58, 'rgba(12,36,14,0)');
-  edges.addColorStop(1, 'rgba(12,36,14,0.55)');
-  g.fillStyle = edges;
-  g.fillRect(0, 0, w, h);
+    const edges = g.createLinearGradient(0, 0, 0, h);
+    edges.addColorStop(0, 'rgba(12,36,14,0.5)');
+    edges.addColorStop(0.42, 'rgba(12,36,14,0)');
+    edges.addColorStop(0.58, 'rgba(12,36,14,0)');
+    edges.addColorStop(1, 'rgba(12,36,14,0.55)');
+    g.fillStyle = edges;
+    g.fillRect(0, 0, w, h);
 
-  const sheen = g.createLinearGradient(0, cy - 40, 0, cy);
-  sheen.addColorStop(0, 'rgba(220,255,200,0)');
-  sheen.addColorStop(1, 'rgba(220,255,200,0.14)');
-  g.fillStyle = sheen;
-  g.fillRect(0, cy - 40, w, 40);
+    const sheen = g.createLinearGradient(0, cy - 40, 0, cy);
+    sheen.addColorStop(0, 'rgba(220,255,200,0)');
+    sheen.addColorStop(1, 'rgba(220,255,200,0.14)');
+    g.fillStyle = sheen;
+    g.fillRect(0, cy - 40, w, 40);
 
-  for (let k = 1; k <= 7; k++) {
-    for (const side of [-1, 1]) {
+    for (let k = 1; k <= 7; k++) {
+      for (const side of [-1, 1]) {
+        g.beginPath();
+        g.moveTo(22, cy);
+        g.bezierCurveTo(120, cy + side * k * 5.6, 320, cy + side * k * 4.2, 504, cy);
+        g.strokeStyle = `rgba(205,238,175,${0.17 - k * 0.014})`;
+        g.lineWidth = 0.9;
+        g.stroke();
+      }
+    }
+
+    let seed = 7;
+    const rnd = () => {
+      seed = (seed * 16807) % 2147483647;
+      return seed / 2147483647;
+    };
+    for (let i = 0; i < 70; i++) {
+      const x = 40 + rnd() * 440;
       g.beginPath();
-      g.moveTo(22, cy);
-      g.bezierCurveTo(120, cy + side * k * 5.6, 320, cy + side * k * 4.2, 504, cy);
-      g.strokeStyle = `rgba(205,238,175,${0.17 - k * 0.014})`;
-      g.lineWidth = 0.9;
+      g.moveTo(x, cy - 30);
+      g.lineTo(x + 2, cy + 30);
+      g.strokeStyle = 'rgba(200,235,170,0.035)';
+      g.lineWidth = 0.8;
       g.stroke();
     }
-  }
+    for (let i = 0; i < 480; i++) {
+      const x = 20 + rnd() * 480;
+      const y = cy + (rnd() - 0.5) * 80;
+      g.fillStyle =
+        rnd() < 0.82
+          ? `rgba(18,42,18,${0.05 + rnd() * 0.08})`
+          : `rgba(172,160,72,${0.08 + rnd() * 0.12})`;
+      g.fillRect(x, y, 1 + rnd() * 2, 1 + rnd() * 1.5);
+    }
 
-  let seed = 7;
-  const rnd = () => {
-    seed = (seed * 16807) % 2147483647;
-    return seed / 2147483647;
-  };
-  for (let i = 0; i < 70; i++) {
-    const x = 40 + rnd() * 440;
+    const tip = g.createRadialGradient(504, cy, 0, 504, cy, 80);
+    tip.addColorStop(0, 'rgba(176,152,70,0.6)');
+    tip.addColorStop(1, 'rgba(176,152,70,0)');
+    g.fillStyle = tip;
+    g.fillRect(410, 0, 102, h);
+
     g.beginPath();
-    g.moveTo(x, cy - 30);
-    g.lineTo(x + 2, cy + 30);
-    g.strokeStyle = 'rgba(200,235,170,0.035)';
-    g.lineWidth = 0.8;
+    g.moveTo(20, cy);
+    g.bezierCurveTo(150, cy - 1.5, 350, cy - 1, 506, cy);
+    g.strokeStyle = 'rgba(226,246,190,0.78)';
+    g.lineWidth = 2.6;
     g.stroke();
+    g.beginPath();
+    g.moveTo(24, cy + 2);
+    g.bezierCurveTo(150, cy + 1.2, 350, cy + 0.8, 500, cy + 0.6);
+    g.strokeStyle = 'rgba(36,66,28,0.35)';
+    g.lineWidth = 1;
+    g.stroke();
+
+    g.restore();
+
+    g.strokeStyle = 'rgba(190,226,150,0.5)';
+    g.lineWidth = 1.2;
+    g.stroke(outline);
+
+    cachedLeafCanvas = canvas;
   }
-  for (let i = 0; i < 480; i++) {
-    const x = 20 + rnd() * 480;
-    const y = cy + (rnd() - 0.5) * 80;
-    g.fillStyle =
-      rnd() < 0.82
-        ? `rgba(18,42,18,${0.05 + rnd() * 0.08})`
-        : `rgba(172,160,72,${0.08 + rnd() * 0.12})`;
-    g.fillRect(x, y, 1 + rnd() * 2, 1 + rnd() * 1.5);
-  }
 
-  const tip = g.createRadialGradient(504, cy, 0, 504, cy, 80);
-  tip.addColorStop(0, 'rgba(176,152,70,0.6)');
-  tip.addColorStop(1, 'rgba(176,152,70,0)');
-  g.fillStyle = tip;
-  g.fillRect(410, 0, 102, h);
-
-  g.beginPath();
-  g.moveTo(20, cy);
-  g.bezierCurveTo(150, cy - 1.5, 350, cy - 1, 506, cy);
-  g.strokeStyle = 'rgba(226,246,190,0.78)';
-  g.lineWidth = 2.6;
-  g.stroke();
-  g.beginPath();
-  g.moveTo(24, cy + 2);
-  g.bezierCurveTo(150, cy + 1.2, 350, cy + 0.8, 500, cy + 0.6);
-  g.strokeStyle = 'rgba(36,66,28,0.35)';
-  g.lineWidth = 1;
-  g.stroke();
-
-  g.restore();
-
-  g.strokeStyle = 'rgba(190,226,150,0.5)';
-  g.lineWidth = 1.2;
-  g.stroke(outline);
-
-  const texture = new THREE.CanvasTexture(canvas);
+  const texture = new THREE.CanvasTexture(cachedLeafCanvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 8;
+  texture.anisotropy = 4;
   return texture;
 }
 
 /** 叶片几何：沿长度方向下垂、沿宽度方向微微内卷并带轻微扭转 */
-function createLeafGeometry(): THREE.BufferGeometry {
-  const geometry = new THREE.PlaneGeometry(1, 112 / 512, 28, 4);
+function createLeafGeometry(isLowTier: boolean): THREE.BufferGeometry {
+  const geometry = new THREE.PlaneGeometry(1, 112 / 512, isLowTier ? 18 : 28, isLowTier ? 3 : 4);
   const pos = geometry.attributes.position as THREE.BufferAttribute;
   for (let i = 0; i < pos.count; i++) {
     const u = pos.getX(i) * 2;
@@ -279,10 +361,11 @@ void main() {
 }
 `;
 
-const WATER_FRAG = /* glsl */ `
+function buildWaterFrag(maxRipples: number): string {
+  return /* glsl */ `
 uniform float uTime;
-uniform vec4 uRipples[${MAX_RIPPLES}];
-uniform float uRippleScales[${MAX_RIPPLES}];
+uniform vec4 uRipples[${maxRipples}];
+uniform float uRippleScales[${maxRipples}];
 uniform int uRippleCount;
 uniform sampler2D uScene;
 uniform sampler2D uDepthTex;
@@ -291,6 +374,7 @@ uniform vec2 uResolution;
 uniform vec3 uTint;
 uniform vec3 uSkyLow;
 uniform vec3 uSkyHigh;
+uniform float uUnderwaterBlur;
 varying vec3 vWorld;
 
 vec2 heightGrad(vec2 p) {
@@ -299,20 +383,22 @@ vec2 heightGrad(vec2 p) {
   g += vec2(0.55, 3.1) * 0.0065 * cos(p.y * 3.1 - uTime * 0.6 + p.x * 0.55);
   g += vec2(1.2, -0.95) * 5.2 * 0.0022 * cos((p.x * 1.2 - p.y * 0.95) * 5.2 + uTime * 1.45);
   g += vec2(0.9, 0.38) * 9.5 * 0.0009 * cos((p.x * 0.9 + p.y * 0.38) * 9.5 - uTime * 2.0);
-  for (int i = 0; i < ${MAX_RIPPLES}; i++) {
+  for (int i = 0; i < ${maxRipples}; i++) {
     if (i >= uRippleCount) break;
     vec4 r = uRipples[i];
     float age = uTime - r.z;
     if (age < 0.0 || age > 4.2) continue;
-    vec2 delta = p - r.xy;
-    float d = max(length(delta), 1e-4);
     float sc = max(uRippleScales[i], 0.4);
+    float ringR = age * (0.56 * sc);
+    float maxReach = ringR + 0.85 * sc;
+    vec2 delta = p - r.xy;
+    if (abs(delta.x) > maxReach || abs(delta.y) > maxReach) continue;
+    float d = max(length(delta), 1e-4);
     float invSc = 1.0 / sc;
-    float front = d - age * (0.56 * sc);
-    float u = front * invSc;
+    float u = (d - ringR) * invSc;
     if (abs(u) > 0.85) continue;
     float decayD = 1.9 * invSc;
-    float env = exp(-u * u * 10.0) * exp(-age * (1.05 * invSc)) / (1.0 + d * decayD);
+    float env = exp(-u * u * 10.0 - age * (1.05 * invSc)) / (1.0 + d * decayD);
     float phase = u * 24.0;
     float dEnv = -20.0 * u * invSc - decayD / (1.0 + d * decayD);
     float dh = r.w * 0.032 * env * (24.0 * invSc * cos(phase) + sin(phase) * dEnv);
@@ -351,7 +437,7 @@ void main() {
   // 真实水厚（米）：水下河石、沉叶与水底共享同一套物理光学吸收与散射
   float thick = max(0.0, vWorld.y - underWorld.y);
   vec3 refracted = texture2D(uScene, finalUv).rgb;
-  if (thick > 0.03) {
+  if (uUnderwaterBlur > 0.5 && thick > 0.03) {
     float spread = clamp(thick * 0.0055, 0.0, 0.002);
     vec3 s1 = texture2D(uScene, clamp(finalUv + vec2(spread, spread * 0.5), 0.001, 0.999)).rgb;
     vec3 s2 = texture2D(uScene, clamp(finalUv - vec2(spread, spread * 0.5), 0.001, 0.999)).rgb;
@@ -378,6 +464,7 @@ void main() {
   #include <colorspace_fragment>
 }
 `;
+}
 
 interface LeafRuntime {
   def: WaterLeaf;
@@ -415,7 +502,14 @@ export function createWaterScene(
   onSpawnSync?: (sync: SurfaceSpawnSync) => void,
   onSpritesBaked?: (sprites: Record<string, string>) => void
 ): WaterSceneHandle {
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false });
+  const perf = detectPerfProfile();
+
+  const renderer = new THREE.WebGLRenderer({
+    canvas,
+    antialias: perf.antialias,
+    alpha: false,
+    powerPreference: perf.isMobile ? 'default' : 'high-performance',
+  });
   renderer.outputColorSpace = THREE.SRGBColorSpace;
 
   const scene = new THREE.Scene();
@@ -468,16 +562,16 @@ export function createWaterScene(
   scene.add(bed);
 
   const ripples = Array.from({ length: MAX_RIPPLES }, () => new THREE.Vector4(0, 0, -100, 0));
-  const liveRipples = Array.from({ length: MAX_RIPPLES }, () => new THREE.Vector4(0, 0, -100, 0));
+  const liveRipples = Array.from({ length: perf.maxActiveRipples }, () => new THREE.Vector4(0, 0, -100, 0));
   const rippleScales = new Float32Array(MAX_RIPPLES).fill(1);
-  const liveRippleScales = new Float32Array(MAX_RIPPLES).fill(1);
+  const liveRippleScales = new Float32Array(perf.maxActiveRipples).fill(1);
   let rippleCursor = 0;
   const invViewProj = new THREE.Matrix4();
   const viewProj = new THREE.Matrix4();
 
   const waterMaterial = new THREE.ShaderMaterial({
     vertexShader: WORLD_VERT,
-    fragmentShader: WATER_FRAG,
+    fragmentShader: buildWaterFrag(perf.maxActiveRipples),
     uniforms: {
       uTime: { value: 0 },
       uRipples: { value: liveRipples },
@@ -490,6 +584,7 @@ export function createWaterScene(
       uTint: { value: new THREE.Color('#effaf3') },
       uSkyLow: { value: new THREE.Color('#dff3e7') },
       uSkyHigh: { value: new THREE.Color('#ffffff') },
+      uUnderwaterBlur: { value: perf.underwaterBlur },
     },
   });
   const waterGeometry = new THREE.PlaneGeometry(40, 40).rotateX(-Math.PI / 2);
@@ -498,7 +593,7 @@ export function createWaterScene(
   scene.add(water);
 
   const leafTexture = createLeafTexture();
-  const leafGeometry = createLeafGeometry();
+  const leafGeometry = createLeafGeometry(perf.isLowTier);
   const leafMaterials: THREE.Material[] = [];
 
   const leaves: LeafRuntime[] = WATER_LEAVES.map((def) => {
@@ -509,7 +604,7 @@ export function createWaterScene(
       metalness: 0,
       side: THREE.DoubleSide,
       alphaTest: 0.5,
-      alphaToCoverage: true,
+      alphaToCoverage: perf.antialias,
     });
     leafMaterials.push(material);
     const mesh = new THREE.Mesh(leafGeometry, material);
@@ -539,7 +634,7 @@ export function createWaterScene(
   const pieceF = FINAL_HEIGHT / (FINAL_HEIGHT - PIECE_SHOULDER_Y);
   const pieceRadius = STONE_SVG_RADIUS / pieceF;
   const pebbleGeometries = Array.from({ length: PEBBLE_VARIANTS }, (_, idx) =>
-    createPebbleGeometry(pieceRadius, idx * 1.9)
+    createPebbleGeometry(pieceRadius, idx * 1.9, perf.pebbleSegments, perf.pebbleDomeSteps)
   );
 
   const shadowGeometry = new THREE.PlaneGeometry(pieceRadius * 2.48, pieceRadius * 2.48);
@@ -552,8 +647,9 @@ export function createWaterScene(
     depthWrite: false,
   });
 
-  const redBaseMaps = createBaseStoneMaps('red');
-  const blackBaseMaps = createBaseStoneMaps('black');
+  // 延迟分帧生成红/黑基础石纹贴图，彻底消除首帧 300~600ms 主线程阻塞
+  let redBaseMaps: BaseStoneMaps | null = null;
+  let blackBaseMaps: BaseStoneMaps | null = null;
 
   const stoneUniforms: StoneShaderUniforms = {
     uWaterY: { value: WATER_HIGH_Y },
@@ -563,33 +659,44 @@ export function createWaterScene(
   };
 
   const carvedCache = new Map<string, CarvedFaceTextures>();
-  const stoneMaterials = new Map<string, THREE.MeshPhysicalMaterial>();
-  const pendingUploads: THREE.Texture[] = [
-    redBaseMaps.albedo,
-    redBaseMaps.roughness,
-    blackBaseMaps.albedo,
-    blackBaseMaps.roughness,
-    shadowTexture,
-  ];
+  const stoneMaterials = new Map<string, RiverStoneMaterial>();
+  const pendingUploads: THREE.Texture[] = [shadowTexture];
+
+  const ensureRedBase = (): BaseStoneMaps => {
+    if (!redBaseMaps) {
+      redBaseMaps = createBaseStoneMaps('red', perf.stoneTexSize);
+      pendingUploads.push(redBaseMaps.albedo, redBaseMaps.roughness);
+    }
+    return redBaseMaps;
+  };
+
+  const ensureBlackBase = (): BaseStoneMaps => {
+    if (!blackBaseMaps) {
+      blackBaseMaps = createBaseStoneMaps('black', perf.stoneTexSize);
+      pendingUploads.push(blackBaseMaps.albedo, blackBaseMaps.roughness);
+    }
+    return blackBaseMaps;
+  };
 
   const getCarvedFor = (side: PieceSide, label: string): CarvedFaceTextures => {
     const key = `${side}:${label}`;
     let c = carvedCache.get(key);
     if (!c) {
-      c = createCarvedFaceTextures(label, side === 'red' ? redBaseMaps : blackBaseMaps);
+      const base = side === 'red' ? ensureRedBase() : ensureBlackBase();
+      c = createCarvedFaceTextures(label, base, side);
       carvedCache.set(key, c);
       pendingUploads.push(c.normalMap, c.carveMap);
     }
     return c;
   };
 
-  const getMaterialFor = (side: PieceSide, label: string): THREE.MeshPhysicalMaterial => {
+  const getMaterialFor = (side: PieceSide, label: string): RiverStoneMaterial => {
     const key = `${side}:${label}`;
     let mat = stoneMaterials.get(key);
     if (!mat) {
-      const base = side === 'red' ? redBaseMaps : blackBaseMaps;
+      const base = side === 'red' ? ensureRedBase() : ensureBlackBase();
       const carved = getCarvedFor(side, label);
-      mat = createRiverStoneMaterial(side, base, carved, stoneUniforms);
+      mat = createRiverStoneMaterial(side, base, carved, stoneUniforms, perf.isLowTier);
       stoneMaterials.set(key, mat);
       warmupPending = true;
     }
@@ -601,7 +708,16 @@ export function createWaterScene(
   let latestPieces: SurfacePiece[] = [];
   let stonesDirty = false;
   let warmupPending = true;
+  let facePrepCursor = 0;
+  let incrementalBaker: IncrementalStoneBaker | null = null;
   let spritesBakedDispatched = false;
+
+  // 若已存在缓存烘焙贴图，立即通知外层（跳过重复烘焙）
+  const preCachedSprites = getCachedStoneSprites();
+  if (preCachedSprites) {
+    spritesBakedDispatched = true;
+    onSpritesBaked?.(preCachedSprites);
+  }
 
   const syncStones = (pieces: SurfacePiece[]) => {
     const key = pieces.map((p) => `${p.id}:${p.label}:${p.svgX}:${p.svgY}:${p.side}`).join('|');
@@ -658,12 +774,28 @@ export function createWaterScene(
     renderer.setRenderTarget(null);
   };
 
+  // 仅预编译唯一着色器变体（bed / 1枚落叶 / water / 1枚红石 / 1枚黑石），避免遍历全盘 41 个对象造成长卡顿
   const warmup = () => {
     warmupPending = false;
-    const leafMeshes = leaves.map((l) => l.mesh);
-    const stoneGroups = stones.map((s) => s.group);
-    compileFor(renderTarget, [bed, ...leafMeshes]);
-    compileFor(null, [water, ...leafMeshes, ...stoneGroups]);
+    const sampleLeaf = leaves[0]?.mesh;
+    const underTargets: THREE.Object3D[] = sampleLeaf ? [bed, sampleLeaf] : [bed];
+    compileFor(renderTarget, underTargets);
+
+    const aboveTargets: THREE.Object3D[] = sampleLeaf ? [water, sampleLeaf] : [water];
+    let hasRed = false;
+    let hasBlack = false;
+    for (let i = 0; i < latestPieces.length && (!hasRed || !hasBlack); i++) {
+      const s = stones[i];
+      if (!s) continue;
+      if (latestPieces[i].side === 'red' && !hasRed) {
+        hasRed = true;
+        aboveTargets.push(s.group);
+      } else if (latestPieces[i].side === 'black' && !hasBlack) {
+        hasBlack = true;
+        aboveTargets.push(s.group);
+      }
+    }
+    compileFor(null, aboveTargets);
   };
 
   const flushUploads = (max: number) => {
@@ -672,23 +804,74 @@ export function createWaterScene(
     }
   };
 
-  const maybeBakeSprites = () => {
+  const stepBakeSprites = (count: number) => {
     if (spritesBakedDispatched) return;
-    spritesBakedDispatched = true;
     const existing = getCachedStoneSprites();
     if (existing) {
+      spritesBakedDispatched = true;
       onSpritesBaked?.(existing);
       return;
     }
-    const baked = bakeStoneSprites(
-      renderer,
-      envMap.texture,
-      redBaseMaps,
-      blackBaseMaps,
-      getCarvedFor,
-      shadowTexture
-    );
-    onSpritesBaked?.(baked);
+    if (!incrementalBaker) {
+      incrementalBaker = createIncrementalStoneBaker(
+        renderer,
+        envMap.texture,
+        getMaterialFor,
+        stoneUniforms,
+        shadowTexture,
+        perf.spriteSize
+      );
+    }
+    const done = incrementalBaker.step(count);
+    if (done) {
+      incrementalBaker = null;
+      spritesBakedDispatched = true;
+      onSpritesBaked?.(done);
+    }
+  };
+
+  /**
+   * 分帧渐进预热状态机：每帧最多执行 1 个微任务（约 2~5ms），
+   * 在 fall + pull 的 3.65 秒窗口内无感完成贴图生成、着色器预编译与单遍 4x4 图集烘焙；
+   * 若用户中途点「跳过」直达 spawn / done，则按需快进补齐剩余任务。
+   */
+  const runIncrementalPrep = (urgent: boolean) => {
+    // 1. 红方基础石纹
+    if (!redBaseMaps) {
+      ensureRedBase();
+      if (!urgent) return;
+    }
+    // 2. 黑方基础石纹
+    if (!blackBaseMaps) {
+      ensureBlackBase();
+      if (!urgent) return;
+    }
+    // 3. 逐帧生成 14 种棋面法线/刻槽贴图与材质（每帧 1 枚，urgent 时一次补齐）
+    if (facePrepCursor < ALL_XIANGQI_FACES.length) {
+      const limit = urgent ? ALL_XIANGQI_FACES.length : facePrepCursor + 1;
+      for (; facePrepCursor < limit; facePrepCursor++) {
+        const f = ALL_XIANGQI_FACES[facePrepCursor];
+        getMaterialFor(f.side, f.label);
+      }
+      if (!urgent) return;
+    }
+    // 4. 组装 32 枚棋子网格并编译最小唯一着色器变体
+    if (stonesDirty && phase !== 'done') {
+      stonesDirty = false;
+      syncStones(latestPieces);
+      if (!urgent) return;
+    }
+    if (warmupPending && stones.length > 0) {
+      warmup();
+      if (!urgent) return;
+    }
+    // 5. 单遍 4x4 图集烘焙 + 分帧 PNG 切片（每帧 2 枚，仅 1 次 readPixels）
+    if (!spritesBakedDispatched) {
+      stepBakeSprites(urgent ? ALL_XIANGQI_FACES.length : 2);
+      if (!urgent) return;
+    }
+    // 6. 平滑上传剩余贴图
+    flushUploads(urgent ? Infinity : 1);
   };
 
   let waterLevel = initialPhase === 'done' ? WATER_REST_Y : WATER_HIGH_Y;
@@ -708,6 +891,8 @@ export function createWaterScene(
   const qPitch = new THREE.Quaternion();
   const camTarget = new THREE.Vector3();
   const camUp = new THREE.Vector3();
+  const perPieceRatioBuf: Record<string, number> = {};
+  const sizeScratch = new THREE.Vector2();
 
   const addRipple = (x: number, z: number, time: number, strength: number, scale = 1) => {
     ripples[rippleCursor].set(x, z, time, strength);
@@ -719,13 +904,16 @@ export function createWaterScene(
     lastDisturbance = Math.max(lastDisturbance, nowMs + delayMs);
   };
 
+  // 按最新写入倒序收集活跃涟漪，受 perf.maxActiveRipples 上限保护，防止 32 圈叠加拖垮移动端片元着色器
   const packRipples = (time: number) => {
     let n = 0;
-    for (let i = 0; i < ripples.length; i++) {
-      const r = ripples[i];
+    const cap = perf.maxActiveRipples;
+    for (let step = 1; step <= MAX_RIPPLES && n < cap; step++) {
+      const idx = (rippleCursor - step + MAX_RIPPLES) % MAX_RIPPLES;
+      const r = ripples[idx];
       if (r.w > 0 && time >= r.z && time - r.z <= 4.2) {
         liveRipples[n].copy(r);
-        liveRippleScales[n] = rippleScales[i];
+        liveRippleScales[n] = rippleScales[idx];
         n++;
       }
     }
@@ -802,22 +990,24 @@ export function createWaterScene(
     for (const s of stones) s.group.visible = showStones;
 
     if (phase === 'spawn') {
-      // 第 2 拍：每颗石子各自顶部破水时，在自身坐标激起一圈轻柔小涟漪（前后错落 ~180ms）
+      // 第 2 拍：石子顶部破水时激起轻柔小涟漪（低性能设备隔子触发，避免 32 圈同时叠满片元着色器）
       for (let i = 0; i < stones.length; i++) {
         const s = stones[i];
         if (!s.rippled && waterLevel <= s.yTop) {
           s.rippled = true;
-          const strength = 0.15 + seeded(i * 7.3) * 0.07;
-          addRipple(s.worldX, s.worldZ, time, strength);
+          if (!perf.isLowTier || i % 2 === 0) {
+            const strength = 0.15 + seeded(i * 7.3) * 0.07;
+            addRipple(s.worldX, s.worldZ, time, strength);
+          }
         }
       }
 
-      // 逐帧把每颗石子当前的真实破水截面比例回传给 SVG 墨线遮罩
+      // 逐帧把每颗石子当前的真实破水截面比例回传给 SVG 墨线遮罩（复用对象避免每帧 GC）
       if (onSpawnSync && stones.length > 0) {
         const domeH = PIECE_TOP_Y - PIECE_SHOULDER_Y;
-        const perPieceRatio: Record<string, number> = {};
         let sumRatio = 0;
-        for (const s of stones) {
+        for (let i = 0; i < stones.length; i++) {
+          const s = stones[i];
           let ratio = 0;
           if (waterLevel <= s.yShoulder) {
             ratio = 1;
@@ -826,12 +1016,12 @@ export function createWaterScene(
             const sinA = Math.pow(Math.min(1, Math.max(0, h)), 1 / 0.72);
             ratio = Math.sqrt(Math.max(0, 1 - sinA * sinA));
           }
-          perPieceRatio[s.id] = ratio;
+          perPieceRatioBuf[s.id] = ratio;
           sumRatio += ratio;
         }
         onSpawnSync({
           emergeRatio: sumRatio / stones.length,
-          perPieceRatio,
+          perPieceRatio: perPieceRatioBuf,
         });
       }
     }
@@ -877,6 +1067,9 @@ export function createWaterScene(
   let raf = 0;
   let frame = 0;
   let disposed = false;
+  let lastResizeW = -1;
+  let lastResizeH = -1;
+  let lastResizePr = -1;
 
   const render = () => {
     if (disposed) return;
@@ -886,7 +1079,18 @@ export function createWaterScene(
     const leavesQuiet = leaves.every((l) => l.landedAt !== null && now - l.landedAt > 5000);
     const ripplesQuiet = now - lastDisturbance > 4500;
     const settled = phase === 'done' && leavesQuiet && ripplesQuiet && spritesBakedDispatched;
-    if (settled && frame % 2 === 1) return;
+    if (settled && frame % perf.settledFrameStride !== 0) return;
+
+    // 静置完成且已有缓存贴图时无需构建 3D 石子，仅在需要预热/烘焙时分帧执行
+    if (phase === 'spawn') {
+      runIncrementalPrep(true);
+    } else if (phase === 'done') {
+      if (!spritesBakedDispatched) {
+        runIncrementalPrep(false);
+      }
+    } else if (frame >= PREP_START_FRAME) {
+      runIncrementalPrep(false);
+    }
 
     const time = (now - clockStart) / 1000;
     waterMaterial.uniforms.uTime.value = time;
@@ -895,18 +1099,6 @@ export function createWaterScene(
     updateWaterAndStones(now, time);
     updateLeaves(now, time);
     packRipples(time);
-
-    if (frame >= WARMUP_FRAME || phase === 'pull' || phase === 'spawn' || phase === 'done') {
-      if (stonesDirty && phase !== 'done') {
-        stonesDirty = false;
-        syncStones(latestPieces);
-      }
-      if (!spritesBakedDispatched) {
-        maybeBakeSprites();
-      }
-      if (warmupPending) warmup();
-      flushUploads(phase === 'spawn' ? Infinity : 2);
-    }
 
     renderer.setClearColor(deep, 1);
     camera.layers.set(LAYER_UNDER);
@@ -1000,17 +1192,28 @@ export function createWaterScene(
     },
     resize(width, height, pixelRatio) {
       if (width <= 0 || height <= 0) return;
+      if (width === lastResizeW && height === lastResizeH && pixelRatio === lastResizePr) {
+        return;
+      }
+      lastResizeW = width;
+      lastResizeH = height;
+      lastResizePr = pixelRatio;
+
       renderer.setPixelRatio(pixelRatio);
       renderer.setSize(width, height, false);
       camera.aspect = width / height;
       camera.updateProjectionMatrix();
-      const size = renderer.getDrawingBufferSize(new THREE.Vector2());
-      renderTarget.setSize(size.x, size.y);
-      waterMaterial.uniforms.uResolution.value.copy(size);
+      renderer.getDrawingBufferSize(sizeScratch);
+      const rtW = Math.max(2, Math.round(sizeScratch.x * perf.rtScale));
+      const rtH = Math.max(2, Math.round(sizeScratch.y * perf.rtScale));
+      renderTarget.setSize(rtW, rtH);
+      waterMaterial.uniforms.uResolution.value.copy(sizeScratch);
     },
     dispose() {
       disposed = true;
       cancelAnimationFrame(raf);
+      incrementalBaker?.dispose();
+      incrementalBaker = null;
       scene.environment = null;
       envMap.dispose();
       for (const s of stones) scene.remove(s.group);
@@ -1019,10 +1222,10 @@ export function createWaterScene(
       shadowGeometry.dispose();
       shadowTexture.dispose();
       shadowMaterial.dispose();
-      redBaseMaps.albedo.dispose();
-      redBaseMaps.roughness.dispose();
-      blackBaseMaps.albedo.dispose();
-      blackBaseMaps.roughness.dispose();
+      redBaseMaps?.albedo.dispose();
+      redBaseMaps?.roughness.dispose();
+      blackBaseMaps?.albedo.dispose();
+      blackBaseMaps?.roughness.dispose();
       for (const c of carvedCache.values()) {
         c.normalMap.dispose();
         c.carveMap.dispose();

@@ -629,7 +629,7 @@ export const Board: React.FC<BoardProps> = ({
       camera.fallCoverBoost;
     const dx = window.innerWidth / 2 - (rect.left + rect.width / 2);
     const dy = window.innerHeight / 2 - (rect.top + rect.height / 2);
-    setZoomTransform(`translate(${dx}px, ${dy}px) scale(${scale})`);
+    setZoomTransform(`translate3d(${dx}px, ${dy}px, 0) scale(${scale})`);
   }, [entrancePhase, camera.fallCoverBoost]);
 
   useEffect(() => {
@@ -715,11 +715,17 @@ export const Board: React.FC<BoardProps> = ({
 
   const wrapStyle: React.CSSProperties =
     entrancePhase === 'fall' && zoomTransform
-      ? { transform: zoomTransform, transformOrigin: 'center', transition: 'none' }
+      ? {
+          transform: zoomTransform,
+          transformOrigin: 'center',
+          transition: 'none',
+          willChange: 'transform',
+        }
       : {
           transform: 'none',
           transformOrigin: 'center',
           transition: `transform ${ENTRANCE_PULL_MS}ms ${camera.pullEasing}`,
+          willChange: entrancePhase === 'pull' ? 'transform' : undefined,
         };
 
   // 当前用于透视落点的焦点棋子：优先选中棋子，其次悬停棋子
@@ -852,7 +858,7 @@ export const Board: React.FC<BoardProps> = ({
       )}
       <svg
         viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
-        className="relative block w-full h-auto touch-none drop-shadow-[0_22px_45px_rgba(0,0,0,0.55)] rounded-2xl"
+        className="relative block w-full h-auto touch-none shadow-[0_22px_45px_rgba(0,0,0,0.55)] rounded-2xl"
         role="img"
         aria-label="中国象棋战术透视棋盘"
         onPointerDown={handleBoardPointerDown}
