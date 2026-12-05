@@ -843,7 +843,9 @@ export default function App() {
         <>
           {/* ================= 极简顶部导航栏 ================= */}
           <header
-            className={`shrink-0 border-b border-stone-800/80 bg-stone-950/90 backdrop-blur-md sticky top-0 z-30 pt-[env(safe-area-inset-top)] ${chromeClass}`}
+            className={`shrink-0 border-b border-stone-800/80 bg-stone-950/90 backdrop-blur-md sticky top-0 pt-[env(safe-area-inset-top)] ${
+              entering ? 'z-0' : 'z-30'
+            } ${chromeClass}`}
           >
             <div className="max-w-[1260px] mx-auto px-3 sm:px-4 h-12 sm:h-14 flex items-center justify-between gap-2 sm:gap-3">
               <div className="flex items-center gap-3 shrink-0">

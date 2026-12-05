@@ -42,6 +42,7 @@ import {
 import {
   SPRITE_HALF_SVG,
   getCachedStoneSprites,
+  isMobileSurfaceMode,
 } from '../themes/bamboo-water/spriteCache';
 
 const theme = activeTheme;
@@ -554,23 +555,31 @@ export const Board: React.FC<BoardProps> = ({
   const intro = entrancePhase !== 'done';
   const layers = intro ? NO_LAYERS : layersProp;
   const surfaceSpawn = theme.entrance.spawnRenderer === 'surface';
+  const isMobileSurface = useMemo(() => isMobileSurfaceMode(), []);
 
   const spawnSchedule = useMemo(() => getSpawnSchedule(state.grid), [state.grid]);
   const [water3d, setWater3d] = useState(true);
+  const mobileFastPath = surfaceSpawn && water3d && isMobileSurface;
   const [svgHandoff, setSvgHandoff] = useState(false);
   const [bakedSprites, setBakedSprites] = useState<Record<string, string> | null>(() =>
     getCachedStoneSprites()
   );
   const surfaceApiRef = useRef<ThemeSurfaceHandle | null>(null);
   const gridMaskCirclesRef = useRef<Map<string, SVGCircleElement>>(new Map());
+  const gridMaskRadiiRef = useRef<Map<string, number>>(new Map());
 
   const handleSpawnSync = useCallback((sync: SurfaceSpawnSync) => {
     const circles = gridMaskCirclesRef.current;
     if (circles.size === 0) return;
+    const radii = gridMaskRadiiRef.current;
     const maxR = PIECE_R + 0.5;
     for (const [id, el] of circles.entries()) {
       const ratio = sync.perPieceRatio?.[id] ?? sync.emergeRatio;
-      el.setAttribute('r', (maxR * Math.min(1, Math.max(0, ratio))).toFixed(2));
+      const nextR = maxR * Math.min(1, Math.max(0, ratio));
+      const prevR = radii.get(id) ?? -1;
+      if (Math.abs(nextR - prevR) < 0.4 && nextR !== 0 && nextR !== maxR) continue;
+      radii.set(id, nextR);
+      el.setAttribute('r', nextR.toFixed(1));
     }
   }, []);
 
@@ -601,16 +610,17 @@ export const Board: React.FC<BoardProps> = ({
     }));
   }, [surfaceSpawn, piecesOnBoard, spawnSchedule]);
 
-  // surface 出场：3D 石子收干后才淡入 SVG。WebGL 不可用则从 spawn 起直接淡入。
+  // surface 出场：桌面端待 3D 石子收干后淡入交接；移动端水位退至石顶时即柔滑浮现 2D 河石；WebGL 不可用则从 spawn 起直接淡入。
   useEffect(() => {
     if (entrancePhase !== 'spawn' || !surfaceSpawn || !water3d) {
       setSvgHandoff(entrancePhase === 'spawn' && surfaceSpawn && !water3d);
       return;
     }
     setSvgHandoff(false);
-    const timer = window.setTimeout(() => setSvgHandoff(true), spawnSchedule.handoffAtMs);
+    const delayMs = mobileFastPath ? spawnSchedule.emergeAtMs : spawnSchedule.handoffAtMs;
+    const timer = window.setTimeout(() => setSvgHandoff(true), delayMs);
     return () => window.clearTimeout(timer);
-  }, [entrancePhase, surfaceSpawn, water3d, spawnSchedule.handoffAtMs]);
+  }, [entrancePhase, surfaceSpawn, water3d, mobileFastPath, spawnSchedule.emergeAtMs, spawnSchedule.handoffAtMs]);
 
   const piecesVisible =
     entrancePhase === 'done' ||
@@ -713,19 +723,21 @@ export const Board: React.FC<BoardProps> = ({
     }
   };
 
+  // 全程保持稳定的 3D 合成层（translate3d），不中途增删 willChange 或切回 transform: none，避免移动端 WebGL 画布闪屏
   const wrapStyle: React.CSSProperties =
     entrancePhase === 'fall' && zoomTransform
       ? {
           transform: zoomTransform,
           transformOrigin: 'center',
           transition: 'none',
-          willChange: 'transform',
         }
       : {
-          transform: 'none',
+          transform: 'translate3d(0, 0, 0) scale(1)',
           transformOrigin: 'center',
-          transition: `transform ${ENTRANCE_PULL_MS}ms ${camera.pullEasing}`,
-          willChange: entrancePhase === 'pull' ? 'transform' : undefined,
+          transition:
+            entrancePhase === 'pull'
+              ? `transform ${ENTRANCE_PULL_MS}ms ${camera.pullEasing}`
+              : 'none',
         };
 
   // 当前用于透视落点的焦点棋子：优先选中棋子，其次悬停棋子
@@ -816,7 +828,7 @@ export const Board: React.FC<BoardProps> = ({
   return (
     <div
       ref={wrapRef}
-      className={`relative w-full max-w-[630px] mx-auto select-none ${intro ? 'z-40' : ''}`}
+      className="relative z-10 w-full max-w-[630px] mx-auto select-none"
       style={wrapStyle}
     >
       <div
@@ -899,16 +911,20 @@ export const Board: React.FC<BoardProps> = ({
             <rect x="16" y="16" width={VIEW_W - 32} height={VIEW_H - 32} rx="10" />
           </clipPath>
 
-          {/* 3D 石子破水阶段遮罩：由 waterScene 逐帧同步真实拱顶破水截面半径，墨线与反光严格退至破水石面之后 */}
-          {entrancePhase === 'spawn' && surfaceSpawn && water3d && (
+          {/* 3D 石子破水阶段遮罩（仅桌面 3D 石子模式挂载；移动端无 3D 石子无需动态 SVG mask，消除闪屏与重绘） */}
+          {entrancePhase === 'spawn' && surfaceSpawn && water3d && !mobileFastPath && (
             <mask id="boardGridStoneMask">
               <rect x="0" y="0" width={VIEW_W} height={VIEW_H} fill="#ffffff" />
               {piecesOnBoard.map(({ piece, pos }) => (
                 <circle
                   key={`mask-${piece.id}`}
                   ref={(el) => {
-                    if (el) gridMaskCirclesRef.current.set(piece.id, el);
-                    else gridMaskCirclesRef.current.delete(piece.id);
+                    if (el) {
+                      gridMaskCirclesRef.current.set(piece.id, el);
+                    } else {
+                      gridMaskCirclesRef.current.delete(piece.id);
+                      gridMaskRadiiRef.current.delete(piece.id);
+                    }
                   }}
                   cx={toX(pos.col)}
                   cy={toY(pos.row)}
@@ -1035,11 +1051,6 @@ export const Board: React.FC<BoardProps> = ({
               height={VIEW_H - 32}
               fill="url(#glassSheenGrad)"
               className={motion.fade}
-              mask={
-                entrancePhase === 'spawn' && surfaceSpawn && water3d
-                  ? 'url(#boardGridStoneMask)'
-                  : undefined
-              }
               style={{ opacity: entrancePhase === 'fall' ? 0 : 1 }}
             />
 
@@ -1050,11 +1061,6 @@ export const Board: React.FC<BoardProps> = ({
               height={VIEW_H - 32}
               fill="url(#glassBandGrad)"
               className={motion.fade}
-              mask={
-                entrancePhase === 'spawn' && surfaceSpawn && water3d
-                  ? 'url(#boardGridStoneMask)'
-                  : undefined
-              }
               style={{ opacity: entrancePhase === 'fall' ? 0 : 1 }}
             />
           </g>
@@ -1075,7 +1081,7 @@ export const Board: React.FC<BoardProps> = ({
 
           <g
             mask={
-              entrancePhase === 'spawn' && surfaceSpawn && water3d
+              entrancePhase === 'spawn' && surfaceSpawn && water3d && !mobileFastPath
                 ? 'url(#boardGridStoneMask)'
                 : undefined
             }
@@ -1666,7 +1672,15 @@ export const Board: React.FC<BoardProps> = ({
               <g
                 key={piece.id}
                 className={`piece-transition cursor-pointer${surfaceHandoff ? ` ${motion.pieceHandoff}` : ''}`}
-                style={{ transform: `translate(${tx}px, ${ty}px)` }}
+                style={
+                  mobileFastPath && surfaceHandoff
+                    ? {
+                        transform: `translate(${tx}px, ${ty}px)`,
+                        animationDelay: `${pieceSlot?.emergeOffsetMs ?? 0}ms`,
+                        animationDuration: '480ms',
+                      }
+                    : { transform: `translate(${tx}px, ${ty}px)` }
+                }
                 onClick={() => handleIntersectionClick(pos.row, pos.col)}
                 onMouseEnter={() => {
                   if (intro) return;

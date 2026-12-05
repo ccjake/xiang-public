@@ -1,19 +1,19 @@
 import { useEffect, useRef } from 'react';
 import type { EntrancePhase, ThemeSurfaceHandle, ThemeSurfaceProps } from '../types';
+import { isMobileSurfaceMode } from './spriteCache';
 import type { WaterSceneHandle } from './waterScene';
 
 /**
  * 按设备性能分级确定恒定渲染 DPR：
- * - 移动端/低核设备上限 1.5（相比原先 fall/pull 阶段 3.0 减少 4 倍像素填充量）
- * - 桌面设备上限 2.0，且入场全阶段保持恒定，彻底消除 pull → spawn 切分辨率重建帧缓冲卡顿
+ * - 移动端上限 1.25（兼顾水面柔和观感与 60fps 帧率；棋盘线与棋子在独立高清 SVG 层渲染不受影响）
+ * - 低核桌面上限 1.5、高配桌面上限 2.0；全阶段恒定避免 pull → spawn 重建帧缓冲卡顿与闪屏
  */
 function pixelRatioFor(_phase: EntrancePhase) {
   const dpr = window.devicePixelRatio || 1;
-  const coarsePointer = window.matchMedia?.('(pointer: coarse)').matches ?? false;
-  const smallViewport = Math.min(window.innerWidth, window.innerHeight) <= 520;
+  if (isMobileSurfaceMode()) return Math.min(dpr, 1.25);
   const cores = navigator.hardwareConcurrency ?? 8;
   const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 8;
-  const isLowTier = coarsePointer || smallViewport || cores <= 4 || memory <= 4;
+  const isLowTier = cores <= 4 || memory <= 4;
   return isLowTier ? Math.min(dpr, 1.5) : Math.min(dpr, 2);
 }
 

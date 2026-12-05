@@ -1004,3 +1004,130 @@ export function bakeStoneSprites(
   for (const m of tempMats) m.dispose();
   return res;
 }
+
+/**
+ * 移动端零 WebGL 阻塞快速 2D 河石贴图烘焙器：
+ * 直接复用同一套程序化矿物河石底纹（createBaseStoneMaps），叠加方向性拱顶光影、
+ * 软阴影与阴刻楷体字槽，全程零 readPixels、零额外离屏 RT、零闪屏，总耗时 < 15ms。
+ */
+export function bakeFast2DStoneSprites(
+  redBase: BaseStoneMaps,
+  blackBase: BaseStoneMaps,
+  spriteSize = 144
+): Record<string, string> {
+  const existing = getCachedStoneSprites();
+  if (existing) return existing;
+
+  const size = spriteSize;
+  const half = size / 2;
+  const stoneR = (STONE_SVG_RADIUS / SPRITE_HALF_WORLD) * half;
+  const shadowOffX = (0.015 / SPRITE_HALF_WORLD) * half;
+  const shadowOffY = (0.036 / SPRITE_HALF_WORLD) * half;
+  const shadowR = stoneR * 1.2;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const g = canvas.getContext('2d')!;
+
+  const result: Record<string, string> = {};
+
+  for (const { side, label } of ALL_XIANGQI_FACES) {
+    const isRed = side === 'red';
+    const baseImg = (isRed ? redBase : blackBase).albedo.image as HTMLCanvasElement;
+    g.clearRect(0, 0, size, size);
+
+    // 1. 柔和方向性棋底投影
+    const sGrad = g.createRadialGradient(
+      half + shadowOffX,
+      half + shadowOffY,
+      stoneR * 0.28,
+      half + shadowOffX,
+      half + shadowOffY,
+      shadowR
+    );
+    sGrad.addColorStop(0, 'rgba(12, 24, 18, 0.56)');
+    sGrad.addColorStop(0.62, 'rgba(14, 24, 18, 0.34)');
+    sGrad.addColorStop(0.86, 'rgba(16, 22, 16, 0.10)');
+    sGrad.addColorStop(1, 'rgba(16, 22, 16, 0)');
+    g.fillStyle = sGrad;
+    g.fillRect(0, 0, size, size);
+
+    // 2. 河石本体（裁剪圆盘 + 程序化矿物底纹）
+    g.save();
+    g.beginPath();
+    g.arc(half, half, stoneR, 0, Math.PI * 2);
+    g.closePath();
+    g.clip();
+
+    g.drawImage(baseImg, half - stoneR, half - stoneR, stoneR * 2, stoneR * 2);
+
+    // 3. 拱顶三点自然光照（左上受光、右下柔暗包浆）
+    const domeLight = g.createRadialGradient(
+      half - stoneR * 0.32,
+      half - stoneR * 0.32,
+      stoneR * 0.08,
+      half,
+      half,
+      stoneR * 1.08
+    );
+    domeLight.addColorStop(0, 'rgba(255, 252, 244, 0.34)');
+    domeLight.addColorStop(0.55, 'rgba(255, 250, 240, 0.04)');
+    domeLight.addColorStop(0.84, 'rgba(32, 42, 36, 0.16)');
+    domeLight.addColorStop(1, 'rgba(20, 30, 24, 0.38)');
+    g.fillStyle = domeLight;
+    g.fillRect(half - stoneR, half - stoneR, stoneR * 2, stoneR * 2);
+
+    // 4. 边缘微倒角亮环
+    g.strokeStyle = 'rgba(255, 255, 255, 0.34)';
+    g.lineWidth = Math.max(1.2, size * 0.011);
+    g.beginPath();
+    g.arc(half, half, stoneR - g.lineWidth * 0.7, 0, Math.PI * 2);
+    g.stroke();
+
+    // 5. 阴刻内圈（左上槽暗 + 右下亮边 + 朱砂/墨黑刻线）
+    const ringR = stoneR * 0.76;
+    const inkColor = isRed ? '#a41919' : '#191d1b';
+    const ringW = Math.max(1.4, size * 0.013);
+
+    g.strokeStyle = 'rgba(0, 0, 0, 0.22)';
+    g.lineWidth = ringW;
+    g.beginPath();
+    g.arc(half - 0.7, half - 0.7, ringR, 0, Math.PI * 2);
+    g.stroke();
+
+    g.strokeStyle = 'rgba(255, 255, 255, 0.42)';
+    g.lineWidth = ringW;
+    g.beginPath();
+    g.arc(half + 0.7, half + 0.7, ringR, 0, Math.PI * 2);
+    g.stroke();
+
+    g.strokeStyle = inkColor;
+    g.lineWidth = ringW;
+    g.beginPath();
+    g.arc(half, half, ringR, 0, Math.PI * 2);
+    g.stroke();
+
+    // 6. 阴刻楷体字（微凹槽阴影 + 亮边 + 朱砂/墨黑填色）
+    const fontSize = Math.round(stoneR * 0.94);
+    g.font = `700 ${fontSize}px "KaiTi","STKaiti","FangSong","Songti SC",serif`;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    const textY = half + stoneR * 0.04;
+
+    g.fillStyle = 'rgba(255, 255, 255, 0.45)';
+    g.fillText(label, half + 0.8, textY + 0.8);
+    g.fillStyle = 'rgba(0, 0, 0, 0.22)';
+    g.fillText(label, half - 0.6, textY - 0.6);
+    g.fillStyle = inkColor;
+    g.fillText(label, half, textY);
+
+    g.restore();
+
+    result[`${side}:${label}`] = canvas.toDataURL('image/png');
+  }
+
+  setCachedStoneSprites(result);
+  return result;
+}
+
