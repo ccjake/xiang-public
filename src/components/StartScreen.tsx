@@ -55,9 +55,9 @@ export function StartScreen({
   }, [step]);
 
   return (
-    <div className="relative flex min-h-screen flex-col overflow-hidden bg-[#0c1410] text-stone-100">
+    <div className="relative flex min-h-dvh flex-col overflow-hidden bg-[#0c1410] text-stone-100">
       <div className="pointer-events-none absolute inset-0" aria-hidden>
-        <div className="absolute left-1/2 top-[-10%] h-[55vh] w-[80vw] -translate-x-1/2 rounded-full bg-emerald-500/10 blur-3xl" />
+        <div className="absolute left-1/2 top-[-10%] h-[55dvh] w-[80vw] -translate-x-1/2 rounded-full bg-emerald-500/10 blur-3xl" />
         <div className="absolute -left-8 top-16 text-emerald-700/25">
           <BambooDecoration className="h-72 w-16" />
         </div>
@@ -66,7 +66,7 @@ export function StartScreen({
         </div>
       </div>
 
-      <main className="relative z-10 mx-auto flex w-full max-w-md flex-1 flex-col justify-center gap-7 px-5 py-6">
+      <main className="relative z-10 mx-auto flex w-full max-w-md flex-1 flex-col justify-center gap-5 px-5 py-4 sm:gap-7 sm:py-6">
         <header className="space-y-3 text-center">
           <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-emerald-400/30 bg-gradient-to-br from-emerald-500/20 via-amber-500/10 to-stone-950 shadow-[0_0_28px_rgba(16,185,129,0.12)]">
             <Eye className="h-7 w-7 text-amber-300" />

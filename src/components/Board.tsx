@@ -852,7 +852,7 @@ export const Board: React.FC<BoardProps> = ({
       )}
       <svg
         viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
-        className="relative w-full h-auto drop-shadow-[0_22px_45px_rgba(0,0,0,0.55)] rounded-2xl"
+        className="relative block w-full h-auto touch-none drop-shadow-[0_22px_45px_rgba(0,0,0,0.55)] rounded-2xl"
         role="img"
         aria-label="中国象棋战术透视棋盘"
         onPointerDown={handleBoardPointerDown}

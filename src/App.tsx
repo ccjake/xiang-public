@@ -795,14 +795,19 @@ export default function App() {
     : null;
 
   const showGame = !atStart;
+  const lockViewport =
+    entering ||
+    (showGame && activeView === 'board' && !isReviewMode && !libraryRecord) ||
+    (showGame && activeView === 'skill-tree');
   const chromeClass = entering
     ? 'opacity-0 pointer-events-none'
     : 'opacity-100 transition-opacity duration-400';
 
   return (
     <div
-      className={`min-h-screen text-stone-100 flex flex-col ${entering ? 'h-dvh overflow-hidden' : ''
-        }`}
+      className={`text-stone-100 flex flex-col ${
+        lockViewport ? 'h-dvh overflow-hidden' : 'min-h-dvh'
+      }`}
       style={{ backgroundColor: activeTheme.palette.pageBg }}
     >
       {!showGame && !libraryOpen && (
@@ -838,9 +843,9 @@ export default function App() {
         <>
           {/* ================= 极简顶部导航栏 ================= */}
           <header
-            className={`border-b border-stone-800/80 bg-stone-950/90 backdrop-blur-md sticky top-0 z-30 ${chromeClass}`}
+            className={`shrink-0 border-b border-stone-800/80 bg-stone-950/90 backdrop-blur-md sticky top-0 z-30 pt-[env(safe-area-inset-top)] ${chromeClass}`}
           >
-            <div className="max-w-[1260px] mx-auto px-4 h-14 flex items-center justify-between gap-3">
+            <div className="max-w-[1260px] mx-auto px-3 sm:px-4 h-12 sm:h-14 flex items-center justify-between gap-2 sm:gap-3">
               <div className="flex items-center gap-3 shrink-0">
                 <div className="flex items-center gap-2">
                   <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-amber-500/25 via-red-600/20 to-stone-900 border border-amber-500/35 flex items-center justify-center">
@@ -979,15 +984,15 @@ export default function App() {
             />
           ) : (
             <main className={libraryRecord
-              ? 'flex-1 w-full max-w-[1080px] mx-auto px-4 py-3 flex flex-col items-center gap-3 lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,420px)] lg:items-start lg:content-start lg:gap-5'
-              : 'flex-1 w-full mx-auto px-4 py-3 flex flex-col items-center justify-center gap-3'
+              ? 'flex-1 w-full max-w-[1080px] mx-auto px-3 sm:px-4 py-2 sm:py-3 flex flex-col items-center gap-3 lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,420px)] lg:items-start lg:content-start lg:gap-5'
+              : 'min-h-0 flex-1 w-full mx-auto px-2.5 sm:px-4 py-2 sm:py-3 pb-[max(0.5rem,env(safe-area-inset-bottom))] flex flex-col items-center justify-center gap-2 sm:gap-3'
             }>
               <div
                 className={`w-full ${libraryRecord
                   ? 'max-w-[min(560px,calc((100dvh-92px)*0.9))] lg:justify-self-end'
                   : isReviewMode
                   ? 'max-w-[min(560px,calc((100dvh-248px)*0.9))]'
-                  : 'max-w-[min(630px,calc((100dvh-92px)*0.9))]'
+                  : 'max-w-[min(630px,calc((100dvh-76px)*0.9))] sm:max-w-[min(630px,calc((100dvh-92px)*0.9))]'
                   }`}
               >
                 <Board

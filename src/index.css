@@ -5,10 +5,18 @@
   body,
   #root {
     min-height: 100%;
+    min-height: 100dvh;
+  }
+
+  html,
+  body {
+    overscroll-behavior-y: none;
+    background-color: #0c1410;
   }
 
   body {
     font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, -apple-system, sans-serif;
+    touch-action: manipulation;
   }
 }
 

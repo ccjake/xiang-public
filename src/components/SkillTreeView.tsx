@@ -227,7 +227,7 @@ export const SkillTreeView: React.FC<SkillTreeViewProps> = ({
   };
 
   return (
-    <div className="relative flex-1 flex flex-col lg:flex-row overflow-hidden bg-[#0c0a09] min-h-[calc(100vh-56px)]">
+    <div className="relative flex-1 min-h-0 h-[calc(100dvh-49px)] sm:h-[calc(100dvh-57px)] flex flex-col lg:flex-row overflow-hidden bg-[#0c0a09]">
       {/* ================= 左侧：可拖拽缩放的新水墨战术星盘画布 ================= */}
       <div
         className={`relative flex-1 overflow-hidden select-none ${
@@ -299,7 +299,7 @@ export const SkillTreeView: React.FC<SkillTreeViewProps> = ({
 
         {/* SVG 星盘画布 */}
         <div
-          className="w-full h-full flex items-center justify-center min-h-[540px]"
+          className="w-full h-full flex items-center justify-center min-h-0"
           style={{
             backgroundImage:
               'radial-gradient(circle at 46% 52%, rgba(245,158,11,0.08) 0%, rgba(16,185,129,0.04) 32%, rgba(12,10,9,1) 74%)',
@@ -307,7 +307,7 @@ export const SkillTreeView: React.FC<SkillTreeViewProps> = ({
         >
           <svg
             viewBox={`0 0 ${CANVAS_W} ${CANVAS_H}`}
-            className="w-full h-full max-h-[calc(100vh-80px)] overflow-visible"
+            className="w-full h-full max-h-[calc(100dvh-64px)] sm:max-h-[calc(100dvh-80px)] overflow-visible"
           >
             <defs>
               {/* 水墨战术网格 */}
