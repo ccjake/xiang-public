@@ -1,0 +1,25 @@
+export type {
+  BoardTheme,
+  BoardThemeCamera,
+  BoardThemeEntrance,
+  BoardThemeHeatmapPalette,
+  BoardThemeInteractions,
+  BoardThemeMotionClasses,
+  BoardThemePalette,
+  BoardThemeSurfaceRippleConfig,
+  EntrancePhase,
+  HeatmapGradientSpec,
+  SpawnSchedule,
+  SpawnSlot,
+  SurfacePiece,
+  SurfaceSpawnSync,
+  ThemeSurfaceHandle,
+  ThemeSurfaceProps,
+} from './types';
+export {
+  DEFAULT_THEME_ID,
+  THEMES,
+  activeTheme,
+  getTheme,
+  listThemes,
+} from './registry';
