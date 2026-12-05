@@ -5,12 +5,12 @@ import type { WaterSceneHandle } from './waterScene';
 
 /**
  * 按设备性能分级确定恒定渲染 DPR：
- * - 移动端上限 2.0（保持竹叶与水面清晰无锯齿，且入场无 2.6x CSS 拉伸；全阶段恒定避免重建帧缓冲）
+ * - 移动端上限 2.25（配合 2.1x 镜头贴近水面仍保持竹叶顺滑无锯齿；全阶段恒定避免重建帧缓冲）
  * - 低核桌面上限 1.5、高配桌面上限 2.0
  */
 function pixelRatioFor(_phase: EntrancePhase) {
   const dpr = window.devicePixelRatio || 1;
-  if (isMobileSurfaceMode()) return Math.min(dpr, 2);
+  if (isMobileSurfaceMode()) return Math.min(dpr, 2.25);
   const cores = navigator.hardwareConcurrency ?? 8;
   const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 8;
   const isLowTier = cores <= 4 || memory <= 4;
@@ -102,7 +102,11 @@ export function WaterSurface({
 
   return (
     <div ref={containerRef} className={className} style={style} aria-hidden>
-      <canvas ref={canvasRef} className="block h-full w-full" />
+      <canvas
+        ref={canvasRef}
+        className="block h-full w-full"
+        style={{ borderRadius: 'inherit' }}
+      />
     </div>
   );
 }

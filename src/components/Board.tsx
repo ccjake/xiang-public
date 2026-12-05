@@ -628,15 +628,16 @@ export const Board: React.FC<BoardProps> = ({
   const surfaceHandoff =
     entrancePhase === 'spawn' && surfaceSpawn && (!water3d || svgHandoff);
 
-  // 入场镜头：桌面端放大贴近水面再 CSS 拉远；移动端完全交由 3D 相机拉远，避免对 WebGL 画布做 2.6x CSS scale 导致闪屏与竹叶锯齿
+  // 入场镜头：先放大铺满视口贴近水面，再平滑拉远回到棋盘真实位置（移动端使用贴合视口的 1.04 倍率避免过度拉伸）
   const wrapRef = useRef<HTMLDivElement>(null);
   const [zoomTransform, setZoomTransform] = useState<string | null>(null);
   useLayoutEffect(() => {
-    if (isMobileSurface || entrancePhase !== 'fall' || !wrapRef.current) return;
+    if (entrancePhase !== 'fall' || !wrapRef.current) return;
     const rect = wrapRef.current.getBoundingClientRect();
+    const coverBoost = isMobileSurface ? 1.1 : camera.fallCoverBoost;
     const scale =
       Math.max(window.innerWidth / rect.width, window.innerHeight / rect.height) *
-      camera.fallCoverBoost;
+      coverBoost;
     const dx = window.innerWidth / 2 - (rect.left + rect.width / 2);
     const dy = window.innerHeight / 2 - (rect.top + rect.height / 2);
     setZoomTransform(`translate3d(${dx}px, ${dy}px, 0) scale(${scale})`);
@@ -723,14 +724,15 @@ export const Board: React.FC<BoardProps> = ({
     }
   };
 
-  // 移动端不做外层 CSS transform 缩放（由 3D 相机平滑拉远），彻底消除 WebGL+SVG 叠加缩放闪屏；桌面端全程保持稳定 3D 合成层
-  const wrapStyle: React.CSSProperties | undefined = isMobileSurface
-    ? undefined
-    : entrancePhase === 'fall' && zoomTransform
+  // 全程保持稳定 3D 合成层（translate3d + backfaceVisibility: hidden），绝不切回 transform: none 或中途增删 willChange
+  const wrapStyle: React.CSSProperties =
+    entrancePhase === 'fall' && zoomTransform
       ? {
           transform: zoomTransform,
           transformOrigin: 'center',
           transition: 'none',
+          backfaceVisibility: 'hidden',
+          WebkitBackfaceVisibility: 'hidden',
         }
       : {
           transform: 'translate3d(0, 0, 0) scale(1)',
@@ -739,6 +741,8 @@ export const Board: React.FC<BoardProps> = ({
             entrancePhase === 'pull'
               ? `transform ${ENTRANCE_PULL_MS}ms ${camera.pullEasing}`
               : 'none',
+          backfaceVisibility: 'hidden',
+          WebkitBackfaceVisibility: 'hidden',
         };
 
   // 当前用于透视落点的焦点棋子：优先选中棋子，其次悬停棋子
@@ -850,7 +854,7 @@ export const Board: React.FC<BoardProps> = ({
           onSpawnSync={handleSpawnSync}
           onSpritesBaked={setBakedSprites}
           onUnavailable={() => setWater3d(false)}
-          className={`absolute overflow-hidden pointer-events-none ${
+          className={`absolute pointer-events-none ${
             surfaceSpawn && water3d ? '' : motion.fade
           }`}
           style={{
@@ -873,16 +877,19 @@ export const Board: React.FC<BoardProps> = ({
       )}
       <svg
         viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
-        className="relative block w-full h-auto touch-none shadow-[0_12px_28px_rgba(0,0,0,0.45)] sm:shadow-[0_22px_45px_rgba(0,0,0,0.55)] rounded-2xl"
+        className="relative block w-full h-auto touch-none sm:shadow-[0_22px_45px_rgba(0,0,0,0.55)] rounded-2xl"
         style={
           isMobileSurface
             ? {
-                opacity: entrancePhase === 'fall' ? 0 : 1,
+                // fall 阶段保持 0.001（8bit 不可见但提前完成 SVG 静态纹理上传），pull 期间仅做纯 GPU opacity 淡入零重绘
+                opacity: entrancePhase === 'fall' ? 0.001 : 1,
                 transition:
                   entrancePhase === 'pull'
-                    ? 'opacity 850ms cubic-bezier(0.33, 1, 0.68, 1) 120ms'
+                    ? 'opacity 720ms cubic-bezier(0.33, 1, 0.68, 1) 180ms'
                     : 'none',
-                transform: 'translateZ(0)',
+                transform: 'translate3d(0, 0, 0)',
+                backfaceVisibility: 'hidden',
+                WebkitBackfaceVisibility: 'hidden',
               }
             : undefined
         }
