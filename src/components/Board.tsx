@@ -628,11 +628,11 @@ export const Board: React.FC<BoardProps> = ({
   const surfaceHandoff =
     entrancePhase === 'spawn' && surfaceSpawn && (!water3d || svgHandoff);
 
-  // 入场镜头：先放大贴近水面，再拉远回到棋盘真实位置
+  // 入场镜头：桌面端放大贴近水面再 CSS 拉远；移动端完全交由 3D 相机拉远，避免对 WebGL 画布做 2.6x CSS scale 导致闪屏与竹叶锯齿
   const wrapRef = useRef<HTMLDivElement>(null);
   const [zoomTransform, setZoomTransform] = useState<string | null>(null);
   useLayoutEffect(() => {
-    if (entrancePhase !== 'fall' || !wrapRef.current) return;
+    if (isMobileSurface || entrancePhase !== 'fall' || !wrapRef.current) return;
     const rect = wrapRef.current.getBoundingClientRect();
     const scale =
       Math.max(window.innerWidth / rect.width, window.innerHeight / rect.height) *
@@ -640,7 +640,7 @@ export const Board: React.FC<BoardProps> = ({
     const dx = window.innerWidth / 2 - (rect.left + rect.width / 2);
     const dy = window.innerHeight / 2 - (rect.top + rect.height / 2);
     setZoomTransform(`translate3d(${dx}px, ${dy}px, 0) scale(${scale})`);
-  }, [entrancePhase, camera.fallCoverBoost]);
+  }, [isMobileSurface, entrancePhase, camera.fallCoverBoost]);
 
   useEffect(() => {
     if (entrancePhase !== 'spawn') return;
@@ -723,9 +723,10 @@ export const Board: React.FC<BoardProps> = ({
     }
   };
 
-  // 全程保持稳定的 3D 合成层（translate3d），不中途增删 willChange 或切回 transform: none，避免移动端 WebGL 画布闪屏
-  const wrapStyle: React.CSSProperties =
-    entrancePhase === 'fall' && zoomTransform
+  // 移动端不做外层 CSS transform 缩放（由 3D 相机平滑拉远），彻底消除 WebGL+SVG 叠加缩放闪屏；桌面端全程保持稳定 3D 合成层
+  const wrapStyle: React.CSSProperties | undefined = isMobileSurface
+    ? undefined
+    : entrancePhase === 'fall' && zoomTransform
       ? {
           transform: zoomTransform,
           transformOrigin: 'center',
@@ -849,7 +850,9 @@ export const Board: React.FC<BoardProps> = ({
           onSpawnSync={handleSpawnSync}
           onSpritesBaked={setBakedSprites}
           onUnavailable={() => setWater3d(false)}
-          className={`absolute overflow-hidden pointer-events-none ${motion.fade}`}
+          className={`absolute overflow-hidden pointer-events-none ${
+            surfaceSpawn && water3d ? '' : motion.fade
+          }`}
           style={{
             ...SURFACE_BOX_STYLE,
             // 入场与落定均保持与主题一致的盘面亮度，不因透明度下沉而发暗跳变
@@ -870,7 +873,19 @@ export const Board: React.FC<BoardProps> = ({
       )}
       <svg
         viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
-        className="relative block w-full h-auto touch-none shadow-[0_22px_45px_rgba(0,0,0,0.55)] rounded-2xl"
+        className="relative block w-full h-auto touch-none shadow-[0_12px_28px_rgba(0,0,0,0.45)] sm:shadow-[0_22px_45px_rgba(0,0,0,0.55)] rounded-2xl"
+        style={
+          isMobileSurface
+            ? {
+                opacity: entrancePhase === 'fall' ? 0 : 1,
+                transition:
+                  entrancePhase === 'pull'
+                    ? 'opacity 850ms cubic-bezier(0.33, 1, 0.68, 1) 120ms'
+                    : 'none',
+                transform: 'translateZ(0)',
+              }
+            : undefined
+        }
         role="img"
         aria-label="中国象棋战术透视棋盘"
         onPointerDown={handleBoardPointerDown}
@@ -1022,13 +1037,13 @@ export const Board: React.FC<BoardProps> = ({
 
         {/* ================= LAYER 1: 底层竹叶水面棋盘 ================= */}
         <g id="layer-board-base">
-          {/* 竹青玉外框（镂空盘面，露出下方 3D 水面）：落水阶段隐藏，拉远时浮现 */}
+          {/* 竹青玉外框（镂空盘面，露出下方 3D 水面）：桌面端逐层淡入，移动端由外层 SVG 整体合成层淡入 */}
           <path
             d={RIM_PATH}
             fillRule="evenodd"
             fill="url(#jadeRimGrad)"
-            className={motion.fade}
-            style={{ opacity: entrancePhase === 'fall' ? 0 : 1 }}
+            className={isMobileSurface ? undefined : motion.fade}
+            style={isMobileSurface ? undefined : { opacity: entrancePhase === 'fall' ? 0 : 1 }}
           />
 
           <g clipPath="url(#boardSurfaceClip)">
@@ -1050,8 +1065,8 @@ export const Board: React.FC<BoardProps> = ({
               width={VIEW_W - 32}
               height={VIEW_H - 32}
               fill="url(#glassSheenGrad)"
-              className={motion.fade}
-              style={{ opacity: entrancePhase === 'fall' ? 0 : 1 }}
+              className={isMobileSurface ? undefined : motion.fade}
+              style={isMobileSurface ? undefined : { opacity: entrancePhase === 'fall' ? 0 : 1 }}
             />
 
             <rect
@@ -1060,8 +1075,8 @@ export const Board: React.FC<BoardProps> = ({
               width={VIEW_W - 32}
               height={VIEW_H - 32}
               fill="url(#glassBandGrad)"
-              className={motion.fade}
-              style={{ opacity: entrancePhase === 'fall' ? 0 : 1 }}
+              className={isMobileSurface ? undefined : motion.fade}
+              style={isMobileSurface ? undefined : { opacity: entrancePhase === 'fall' ? 0 : 1 }}
             />
           </g>
 
@@ -1075,8 +1090,8 @@ export const Board: React.FC<BoardProps> = ({
             stroke="#e8fff2"
             strokeOpacity="0.76"
             strokeWidth="1.4"
-            className={motion.fade}
-            style={{ opacity: entrancePhase === 'fall' ? 0 : 1 }}
+            className={isMobileSurface ? undefined : motion.fade}
+            style={isMobileSurface ? undefined : { opacity: entrancePhase === 'fall' ? 0 : 1 }}
           />
 
           <g
@@ -1086,11 +1101,13 @@ export const Board: React.FC<BoardProps> = ({
                 : undefined
             }
             className={
-              entrancePhase === 'fall'
-                ? motion.gridHidden
-                : entrancePhase === 'pull'
-                  ? motion.gridDraw
-                  : undefined
+              isMobileSurface
+                ? undefined
+                : entrancePhase === 'fall'
+                  ? motion.gridHidden
+                  : entrancePhase === 'pull'
+                    ? motion.gridDraw
+                    : undefined
             }
           >
           {/* 棋盘传统外双框 */}
@@ -1601,7 +1618,11 @@ export const Board: React.FC<BoardProps> = ({
         )}
 
         {/* ================= LAYER 4 & 5: 棋子、安全光环与攻防重数角标 ================= */}
-        <g id="layer-pieces-and-badges">
+        <g
+          id="layer-pieces-and-badges"
+          className={mobileFastPath && surfaceHandoff ? motion.pieceHandoff : undefined}
+          style={mobileFastPath && surfaceHandoff ? { animationDuration: '460ms' } : undefined}
+        >
           {piecesVisible && piecesOnBoard.map(({ piece, pos }) => {
             const key = posKey(pos);
             const safety = analysis.pieceSafetyMap[key];
@@ -1671,16 +1692,10 @@ export const Board: React.FC<BoardProps> = ({
             return (
               <g
                 key={piece.id}
-                className={`piece-transition cursor-pointer${surfaceHandoff ? ` ${motion.pieceHandoff}` : ''}`}
-                style={
-                  mobileFastPath && surfaceHandoff
-                    ? {
-                        transform: `translate(${tx}px, ${ty}px)`,
-                        animationDelay: `${pieceSlot?.emergeOffsetMs ?? 0}ms`,
-                        animationDuration: '480ms',
-                      }
-                    : { transform: `translate(${tx}px, ${ty}px)` }
-                }
+                className={`${intro ? '' : 'piece-transition '}cursor-pointer${
+                  surfaceHandoff && !mobileFastPath ? ` ${motion.pieceHandoff}` : ''
+                }`}
+                style={{ transform: `translate(${tx}px, ${ty}px)` }}
                 onClick={() => handleIntersectionClick(pos.row, pos.col)}
                 onMouseEnter={() => {
                   if (intro) return;

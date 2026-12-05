@@ -126,8 +126,8 @@ function detectPerfProfile(): SurfacePerfProfile {
     return {
       isMobile: true,
       isLowTier: true,
-      rtScale: 0.55,
-      antialias: false,
+      rtScale: 0.75,
+      antialias: true,
       stoneTexSize: 192,
       spriteSize: 144,
       pebbleSegments: 24,
@@ -620,8 +620,9 @@ export function createWaterScene(
       roughness: 0.48,
       metalness: 0,
       side: THREE.DoubleSide,
-      alphaTest: 0.5,
-      alphaToCoverage: perf.antialias,
+      transparent: true,
+      alphaTest: 0.04,
+      depthWrite: true,
     });
     leafMaterials.push(material);
     const mesh = new THREE.Mesh(leafGeometry, material);

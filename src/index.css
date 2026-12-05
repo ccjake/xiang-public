@@ -83,7 +83,6 @@
 
 .piece-transition {
   transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
-  will-change: transform;
 }
 
 /* 入场动画（fade / 网格描线 / 棋子生长 / 冲击特效 / 震屏）已迁至各主题 motion.css，见 src/themes/ */

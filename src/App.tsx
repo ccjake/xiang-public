@@ -833,7 +833,7 @@ export default function App() {
         <button
           type="button"
           onClick={() => setEntrancePhase('done')}
-          className="fixed right-4 top-4 z-50 rounded-full border border-emerald-200/25 bg-black/35 px-3 py-1.5 text-xs text-emerald-50/85 backdrop-blur-sm hover:text-white cursor-pointer"
+          className="fixed right-4 top-4 z-50 rounded-full border border-emerald-200/25 bg-black/55 px-3 py-1.5 text-xs text-emerald-50/90 hover:text-white cursor-pointer"
         >
           跳过
         </button>
@@ -843,8 +843,8 @@ export default function App() {
         <>
           {/* ================= 极简顶部导航栏 ================= */}
           <header
-            className={`shrink-0 border-b border-stone-800/80 bg-stone-950/90 backdrop-blur-md sticky top-0 pt-[env(safe-area-inset-top)] ${
-              entering ? 'z-0' : 'z-30'
+            className={`shrink-0 border-b border-stone-800/80 bg-stone-950/90 sticky top-0 pt-[env(safe-area-inset-top)] ${
+              entering ? 'z-0' : 'z-30 backdrop-blur-md'
             } ${chromeClass}`}
           >
             <div className="max-w-[1260px] mx-auto px-3 sm:px-4 h-12 sm:h-14 flex items-center justify-between gap-2 sm:gap-3">
