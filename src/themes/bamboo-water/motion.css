@@ -38,24 +38,6 @@
   animation: bw-grid-text-in 0.45s ease 0.65s forwards;
 }
 
-/* 移动端/窄屏在镜头缩放期间避免 65 条 SVG 线逐帧 stroke-dashoffset 重栅格化，改为纯合成层淡入 */
-@media (pointer: coarse), (max-width: 640px) {
-  .bw-grid-draw {
-    opacity: 0;
-    animation: bw-grid-text-in 0.68s cubic-bezier(0.33, 1, 0.68, 1) 0.16s forwards;
-  }
-
-  .bw-grid-draw line,
-  .bw-grid-draw path,
-  .bw-grid-draw rect,
-  .bw-grid-draw text {
-    stroke-dasharray: none;
-    stroke-dashoffset: 0;
-    opacity: 1;
-    animation: none;
-  }
-}
-
 /*
  * 棋子破水时在 SVG 网格遮罩上平滑扩开石子剪影，避免棋盘墨线穿过 3D 石面。
  */

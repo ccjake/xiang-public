@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DIFFICULTY_PRESETS } from './ai';
 import { useAISparring } from './ai/useAISparring';
 import { Board, type ReviewArrow } from './components/Board';
+import { useBranchAnalysis } from './review/useBranchAnalysis';
 import { BountyCelebrationModal } from './components/BountyCelebrationModal';
 import { GameLibrary } from './components/GameLibrary';
 import { GameOverModal } from './components/GameOverModal';
@@ -14,7 +15,8 @@ import {
   SkillPracticeView,
 } from './components/SkillPracticeView';
 import { SkillTreeView } from './components/SkillTreeView';
-import { StartScreen } from './components/StartScreen';
+import { StartScreen, type StartStep } from './components/StartScreen';
+import { useBackNavigation } from './useBackNavigation';
 import { FEATURES } from './config/features';
 import {
   rebuildLibraryHistory,
@@ -123,6 +125,8 @@ export default function App() {
   } | null>(null);
 
   const [atStart, setAtStart] = useState(true);
+  const [startStep, setStartStep] = useState<StartStep>('menu');
+  const [libraryTab, setLibraryTab] = useState<'browse' | 'compare'>('browse');
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [libraryRecord, setLibraryRecord] = useState<{
     summary: LibrarySummary;
@@ -216,6 +220,9 @@ export default function App() {
 
     if (shouldBranchFromMain && branchSnapshot) {
       reviewStore.startBranch(branchOrigin, branchSnapshot, '变招试演');
+    } else if (reviewStore.isReviewMode && reviewStore.branchLabel === '推荐变化推演' &&
+      reviewStore.mainHistorySnapshot && reviewStore.branchOriginIndex !== null) {
+      reviewStore.startBranch(reviewStore.branchOriginIndex, reviewStore.mainHistorySnapshot, '变招试演');
     }
 
     const latestGame = useGameStore.getState();
@@ -407,7 +414,7 @@ export default function App() {
     setSettingsOpen(false);
     setGameOverModalOpen(false);
     window.scrollTo(0, 0);
-    if (startAnalysis) handleStartAIReview();
+    if (startAnalysis) handleStartAIReview(true);
   };
 
   const handleEnterReview = useCallback(() => {
@@ -436,7 +443,7 @@ export default function App() {
     review.clearBranch();
   }, [loadHistorySnapshot]);
 
-  const handleStartAIReview = useCallback(() => {
+  const handleStartAIReview = useCallback((detectOnlyMoves = false) => {
     if (!FEATURES.ai) return;
     stopReviewAnalysis();
     const review = useReviewStore.getState();
@@ -450,6 +457,7 @@ export default function App() {
     void runGameReviewAnalysis({
       history: sourceHistory,
       engineId,
+      detectOnlyMoves,
       depth: 6,
       movetimeMs: 240,
       signal: controller.signal,
@@ -738,14 +746,26 @@ export default function App() {
     setGuidedMode(guided);
   };
 
+  const reviewEngineId = useAIStore(state => state.engineId);
+  const branchAI = FEATURES.ai && isReviewMode && branchLabel === '变招试演' && drillStatus === 'idle';
+  const branchAnalysis = useBranchAnalysis(history, currentIndex, branchAI ? branchOriginIndex : null, reviewEngineId);
+  const branchSuggestion = branchAnalysis.current?.bestMove;
+  const branchOnlyMove = branchAnalysis.current?.onlyMove;
   const reviewArrows = useMemo<ReviewArrow[] | undefined>(() => {
+    if (branchSuggestion) {
+      return [{ ...branchSuggestion, kind: branchOnlyMove ? 'only-move' : 'engine-best' }];
+    }
     if (
       !isReviewMode ||
       branchOriginIndex !== null ||
-      drillStatus !== 'idle' ||
-      currentIndex <= 0
+      drillStatus !== 'idle'
     ) {
       return undefined;
+    }
+    const nextItem = reviewReport?.items[currentIndex + 1] ??
+      (currentIndex === reviewReport?.totalPlies ? reviewReport.finalSuggestion : undefined);
+    if (nextItem) {
+      return [{ ...nextItem.bestMove, kind: nextItem.onlyMove ? 'only-move' : 'engine-best' }];
     }
     const item = reviewReport?.items[currentIndex];
     if (
@@ -764,9 +784,9 @@ export default function App() {
     }
     return [
       { from: item.playedMove.from, to: item.playedMove.to, kind: 'played-mistake' },
-      { from: item.bestMove.from, to: item.bestMove.to, kind: 'engine-best' },
+      { from: item.bestMove.from, to: item.bestMove.to, kind: item.onlyMove ? 'only-move' : 'engine-best' },
     ];
-  }, [isReviewMode, branchOriginIndex, drillStatus, currentIndex, reviewReport]);
+  }, [isReviewMode, branchOriginIndex, drillStatus, currentIndex, reviewReport, branchSuggestion, branchOnlyMove]);
 
   const reviewHighlights = useMemo<Position[] | undefined>(() => {
     if (!isReviewMode || branchOriginIndex !== null || drillStatus !== 'idle') {
@@ -795,6 +815,33 @@ export default function App() {
     : null;
 
   const showGame = !atStart;
+  const closeLibrary = () => {
+    setLibraryTab('browse');
+    setLibraryOpen(false);
+  };
+  const backLayers: Array<() => void> = [];
+  if (startStep !== 'menu') backLayers.push(() => setStartStep('menu'));
+  if (startStep === 'ai-setup' || startStep === 'presets') {
+    backLayers.push(() => setStartStep('mode'));
+  }
+  if (libraryOpen) {
+    backLayers.push(closeLibrary);
+    if (libraryTab === 'compare') backLayers.push(() => setLibraryTab('browse'));
+  }
+  if (showGame) {
+    backLayers.push(handleReturnToStart);
+    if (activeView === 'skill-practice') backLayers.push(() => setActiveView('skill-tree'));
+    if (isReviewMode && !libraryRecord) backLayers.push(handleExitReview);
+    if (drillStatus !== 'idle') backLayers.push(handleExitDrill);
+    else if (branchOriginIndex !== null) backLayers.push(handleExitBranch);
+    if (gameOverModalOpen) backLayers.push(() => {
+      setGameOverModalOpen(false);
+      setGameOverDismissed(true);
+    });
+    if (celebration) backLayers.push(() => setCelebration(null));
+  }
+  if (settingsOpen) backLayers.push(() => setSettingsOpen(false));
+  useBackNavigation(backLayers);
   const lockViewport =
     entering ||
     (showGame && activeView === 'board' && !isReviewMode && !libraryRecord) ||
@@ -812,6 +859,8 @@ export default function App() {
     >
       {!showGame && !libraryOpen && (
         <StartScreen
+          step={startStep}
+          setStep={setStartStep}
           unlockedSkillCount={unlockedSkillCount}
           totalSkillCount={totalSkillCount}
           onStartLesson={handleStartLesson}
@@ -826,7 +875,13 @@ export default function App() {
       )}
 
       {FEATURES.library && libraryOpen && (
-        <GameLibrary hidden={showGame} onBack={() => setLibraryOpen(false)} onOpenGame={handleOpenLibraryGame} />
+        <GameLibrary
+          hidden={showGame}
+          activeTab={libraryTab}
+          setActiveTab={setLibraryTab}
+          onBack={closeLibrary}
+          onOpenGame={handleOpenLibraryGame}
+        />
       )}
 
       {showGame && entering && (
@@ -938,7 +993,7 @@ export default function App() {
                   </button>
                 )}
 
-                {activeView === 'board' && !libraryRecord && (
+                {activeView === 'board' && (
                   <button
                     type="button"
                     onClick={() => setSettingsOpen(true)}
@@ -1069,6 +1124,9 @@ export default function App() {
                     isAutoPlaying={isAutoPlayingReview}
                     branchOriginIndex={branchOriginIndex}
                     branchLabel={branchLabel}
+                    branchAI={branchAI}
+                    branchError={branchAnalysis.error}
+                    branchScores={branchAI ? history.map(entry => branchAnalysis.results.get(entry)?.redCp) : undefined}
                     report={reviewReport}
                     puzzles={reviewPuzzles}
                     drillQueue={drillQueue}
@@ -1096,7 +1154,7 @@ export default function App() {
                       }
                       useReviewStore.getState().setAutoPlayingReview(next);
                     }}
-                    onStartAIReview={handleStartAIReview}
+                    onStartAIReview={() => handleStartAIReview(Boolean(libraryRecord))}
                     onStopAIReview={stopReviewAnalysis}
                     onExitBranch={handleExitBranch}
                     onPlayRecommendedPv={handlePlayRecommendedPv}
@@ -1116,7 +1174,7 @@ export default function App() {
       {/* ================= 统一侧滑设置与对局控制台 ================= */}
       <SettingsDrawer
         open={settingsOpen}
-        inGame={showGame && activeView === 'board'}
+        inGame={showGame && activeView === 'board' && !libraryRecord}
         onClose={() => setSettingsOpen(false)}
         lesson={lesson}
         isGuidedMode={isGuidedMode}
@@ -1195,7 +1253,10 @@ export default function App() {
           winningNotation={currentEntry.notation}
           onPlayAgain={handleResetLesson}
           onReviewBoard={handleEnterReview}
-          onReturnHome={handleReturnToStart}
+          onReturnHome={() => {
+            setStartStep('menu');
+            handleReturnToStart();
+          }}
         />
       )}
     </div>

@@ -1,6 +1,7 @@
-import type { EngineScore } from '../ai';
+import type { EngineMove, EngineScore } from '../ai';
+import type { HistoryEntry } from '../store/gameStore';
 import type { Side } from '../engine/xiangqi';
-import type { MoveClassification, ReviewReport } from './types';
+import type { MoveClassification, MoveReviewItem, ReviewReport } from './types';
 
 export const MATE_CP_VALUE = 10000;
 
@@ -9,6 +10,7 @@ export interface RunGameReviewOptions {
   engineId?: string;
   depth?: number;
   movetimeMs?: number;
+  detectOnlyMoves?: boolean;
   signal?: AbortSignal;
   onProgress?: (report: ReviewReport) => void;
 }
@@ -32,6 +34,8 @@ export function classifyMove(_cpLoss: number): MoveClassification {
 export function formatPvNotations(): string[] {
   return [];
 }
+
+export async function analyzeReviewBranch(_engineId: string, _entries: readonly HistoryEntry[], _signal: AbortSignal, _onResult: (entry: HistoryEntry, result: { redCp: number; bestMove?: EngineMove; onlyMove?: MoveReviewItem['onlyMove'] }) => void): Promise<void> {}
 
 export async function runGameReviewAnalysis(_options: RunGameReviewOptions): Promise<ReviewReport | null> {
   return null;

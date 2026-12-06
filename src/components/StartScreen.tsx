@@ -16,9 +16,11 @@ const STANDARD_LESSON = LESSONS.find((l) => l.id === 'standard-opening') ?? LESS
 const PRESET_LESSONS = LESSONS.filter((l) => l.id !== 'standard-opening');
 const AI_DIFFICULTY_KEYS: PresetDifficulty[] = ['beginner', 'casual', 'club', 'master'];
 
-type StartStep = 'menu' | 'mode' | 'ai-setup' | 'presets';
+export type StartStep = 'menu' | 'mode' | 'ai-setup' | 'presets';
 
 interface StartScreenProps {
+  step: StartStep;
+  setStep: React.Dispatch<React.SetStateAction<StartStep>>;
   unlockedSkillCount: number;
   totalSkillCount: number;
   onStartLesson: (lessonId: string) => void;
@@ -29,6 +31,8 @@ interface StartScreenProps {
 }
 
 export function StartScreen({
+  step,
+  setStep,
   unlockedSkillCount,
   totalSkillCount,
   onStartLesson,
@@ -37,7 +41,6 @@ export function StartScreen({
   onOpenLibrary,
   onOpenSettings,
 }: StartScreenProps) {
-  const [step, setStep] = useState<StartStep>('menu');
   const [playerSide, setPlayerSide] = useState<Side>('red');
   const [aiDifficulty, setAiDifficulty] = useState<PresetDifficulty>('casual');
 
@@ -52,7 +55,7 @@ export function StartScreen({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [step]);
+  }, [step, setStep]);
 
   return (
     <div className="relative flex min-h-dvh flex-col overflow-hidden bg-[#0c1410] text-stone-100">

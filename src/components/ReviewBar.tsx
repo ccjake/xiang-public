@@ -28,6 +28,9 @@ import type { BoardAnalysis } from '../engine/analyzer';
 import { FEATURES } from '../config/features';
 
 interface ReviewBarProps {
+  branchAI?: boolean;
+  branchError?: string;
+  branchScores?: (number | undefined)[];
   controlGrid: BoardAnalysis['controlGrid'];
   sidebar?: boolean;
   history: HistoryEntry[];
@@ -73,7 +76,7 @@ function ControlCoverage({ grid }: { grid: BoardAnalysis['controlGrid'] }) {
   return (
     <section aria-label="当前局面控制覆盖占比" className="space-y-1.5 rounded-xl border border-stone-800 bg-stone-900/70 px-3 py-2 text-xs">
       <h3 className="font-semibold text-stone-200">控制覆盖占比</h3>
-      <div className="flex justify-between gap-2 font-mono tabular-nums">
+      <div className="flex flex-wrap justify-between gap-x-2 gap-y-1 font-mono tabular-nums">
         <span className="text-rose-300">红 {redPct.toFixed(1)}% · {red} 格</span>
         <span className="text-sky-300">黑 {blackPct.toFixed(1)}% · {black} 格</span>
       </div>
@@ -121,12 +124,14 @@ function formatRedEvalBadge(redCp: number): string {
   if (Math.abs(redCp) >= 8500) {
     return redCp > 0 ? '红将杀' : '黑将杀';
   }
-  const pawns = redCp / 100;
-  if (Math.abs(pawns) < 0.25) return '均势 0.0';
-  return pawns > 0 ? `红 +${pawns.toFixed(1)}` : `黑 +${Math.abs(pawns).toFixed(1)}`;
+  if (redCp === 0) return '0.00';
+  return `${redCp > 0 ? '+' : ''}${(redCp / 100).toFixed(2)}`;
 }
 
 export const ReviewBar: React.FC<ReviewBarProps> = ({
+  branchAI,
+  branchError,
+  branchScores,
   sidebar = false,
   controlGrid,
   history,
@@ -165,6 +170,13 @@ export const ReviewBar: React.FC<ReviewBarProps> = ({
       ? report?.items[currentIndex] ?? null
       : null;
   const isAnalyzing = report?.status === 'running';
+  const currentRedCp = branchScores?.[currentIndex] ?? currentItem?.scoreAfterRedCp ??
+    (currentIndex === 0 && !inBranch && !inDrill && report &&
+      (report.completedPlies > 0 || (report.status === 'completed' && report.totalPlies > 0))
+      ? report.initialEvalRedCp : undefined);
+  const onlyMoves = sidebar && report?.status === 'completed' && !inBranch && !inDrill
+    ? Object.values(report.items).filter(item => item.onlyMove).sort((a, b) => a.ply - b.ply)
+    : null;
 
   // 键盘快捷键：←/→ 切步，Home/End 首末步，空格 播放/暂停（错题重练期间禁用）
   useEffect(() => {
@@ -448,7 +460,69 @@ export const ReviewBar: React.FC<ReviewBarProps> = ({
     >
       {sidebar && playbackControls}
       <div className={sidebar ? 'min-h-0 min-w-0 space-y-2 lg:overflow-y-auto lg:pr-1' : 'space-y-2'}>
-        <ControlCoverage grid={controlGrid} />
+        <div className={FEATURES.ai ? 'grid grid-cols-2 gap-2' : undefined}>
+          <ControlCoverage grid={controlGrid} />
+          {FEATURES.ai && (
+            <section aria-label="当前局面 AI 评分" className="flex min-w-0 flex-col gap-1.5 rounded-xl border border-stone-800 bg-stone-900/70 px-3 py-2 text-xs">
+              <h3 className="font-semibold text-stone-200">AI 评分</h3>
+              <p className={`font-mono text-lg font-semibold tabular-nums ${
+                currentRedCp === undefined || currentRedCp === 0 ? 'text-stone-300'
+                  : currentRedCp > 0 ? 'text-rose-300' : 'text-sky-300'
+              }`}>
+                {currentRedCp === undefined ? '—' : formatRedEvalBadge(currentRedCp)}
+              </p>
+              <p className="text-[11px] text-stone-400">
+                {currentRedCp === undefined
+                  ? branchError ?? (branchAI ? '正在分析变招' : inBranch || inDrill ? '当前局面未分析' : isAnalyzing ? '等待分析当前局面' : '分析后显示')
+                  : '红方视角 · 正分偏红，负分偏黑'}
+              </p>
+            </section>
+          )}
+        </div>
+        {branchAI && branchOriginIndex !== null && (
+          <section aria-label="变招逐手评分" className="space-y-1.5 rounded-xl border border-stone-800 p-2.5">
+            <h3 className="text-xs font-semibold text-stone-200">AI 建议 · 变招逐手评分</h3>
+            <div className="max-h-32 space-y-1 overflow-y-auto">
+              {history.slice(branchOriginIndex + 1).map((entry, offset) => {
+                const index = branchOriginIndex + 1 + offset;
+                const score = branchScores?.[index];
+                return (
+                  <button key={index} type="button" onClick={() => onJumpTo(index)}
+                    aria-current={currentIndex === index ? 'step' : undefined}
+                    className="flex w-full justify-between gap-2 rounded-md bg-stone-900 px-2 py-1 text-left text-xs text-stone-200 aria-[current=step]:text-amber-300">
+                    <span>第 {index} 手 · {entry.notation}</span>
+                    <span className="font-mono">{score === undefined ? '—' : formatRedEvalBadge(score)}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        )}
+        {FEATURES.ai && onlyMoves && (
+          <section aria-label="唯一着局面" className="space-y-1.5 rounded-xl border border-stone-800 p-2.5">
+            <h3 className="text-xs font-semibold text-stone-200">唯一着局面（{onlyMoves.length}）</h3>
+            <p className="text-[11px] text-stone-400">含唯一合法着，以及当前搜索深度下显著领先的着法。</p>
+            <div className="max-h-40 space-y-1 overflow-y-auto">
+              {onlyMoves.map(item => (
+                <button
+                  key={item.ply}
+                  type="button"
+                  aria-current={currentIndex === item.ply - 1 ? 'step' : undefined}
+                  onClick={() => onJumpTo(item.ply - 1)}
+                  className="flex w-full items-center justify-between gap-2 rounded-md bg-stone-900 px-2 py-1.5 text-left text-xs text-stone-200 hover:bg-stone-800 aria-[current=step]:text-amber-300"
+                >
+                  <span>第 {item.ply} 手 · {item.side === 'red' ? '红方' : '黑方'} · {item.bestMoveNotation}</span>
+                  <span className="text-[11px] text-stone-400">
+                    {item.onlyMove?.reason === 'forced' ? '唯一合法着'
+                      : item.onlyMove?.reason === 'mate' ? '决定杀局'
+                      : `领先 ${item.onlyMove?.gapCp} cp`}
+                  </span>
+                </button>
+              ))}
+            </div>
+            {onlyMoves.length === 0 && <p className="text-xs text-stone-400">本次分析未发现符合条件的局面。</p>}
+          </section>
+        )}
         {/* 1. 局势曲线 & AI 逐手扫描 / 错题重练入口 */}
         <div className="flex items-center gap-2">
           {FEATURES.ai && !inBranch && report && evalPoints.length >= 2 ? (
@@ -617,11 +691,6 @@ export const ReviewBar: React.FC<ReviewBarProps> = ({
               >
                 {gradeInfo.label} {gradeInfo.shortTag}
                 {currentItem.cpLoss > 0 ? ` (-${(currentItem.cpLoss / 100).toFixed(1)})` : ''}
-              </span>
-            )}
-            {currentItem && (
-              <span className="text-[10px] font-mono text-stone-400 hidden sm:inline">
-                {formatRedEvalBadge(currentItem.scoreAfterRedCp)}
               </span>
             )}
           </div>

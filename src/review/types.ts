@@ -42,6 +42,7 @@ export interface MoveReviewItem {
   /** 引擎针对落子前局面的首选正着 */
   bestMove: EngineMove;
   bestMoveNotation: string;
+  onlyMove?: { reason: 'forced' | 'mate' | 'gap'; gapCp?: number };
   /** 引擎推荐变化线（从落子前局面起算） */
   pv: EngineMove[];
   pvNotations: string[];
@@ -79,6 +80,7 @@ export interface ReviewReport {
   errorMessage?: string;
   /** 初始局面（history[0]）的红方视角评分 cp */
   initialEvalRedCp: number;
+  finalSuggestion?: Pick<MoveReviewItem, 'bestMove' | 'onlyMove'>;
   /** 逐手评测映射（key = ply，1..N） */
   items: Record<number, MoveReviewItem>;
 }

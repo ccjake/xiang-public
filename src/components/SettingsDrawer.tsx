@@ -514,6 +514,25 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                 </div>
               </button>
 
+              {availableEngines.some(engine => engine.id === 'fairy-stockfish-nnue') &&
+                (engineId === 'fairy-stockfish-wasm' || engineId === 'fairy-stockfish-nnue') && (
+                  <label className="flex items-center justify-between gap-3 text-xs text-stone-100">
+                    <span>
+                      神经网络评估（NNUE）
+                      <span className="mt-1 block text-[11px] text-stone-400">
+                        用于陪练和下次复盘分析，首次使用加载约 10.7 MiB 权重
+                      </span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      checked={engineId === 'fairy-stockfish-nnue'}
+                      onChange={event => setEngineId(event.target.checked ? 'fairy-stockfish-nnue' : 'fairy-stockfish-wasm')}
+                      className="h-4 w-4 shrink-0 accent-amber-500"
+                    />
+                  </label>
+                )}
+
               {aiEnabled && (
                 <div className="space-y-3 pt-2.5 border-t border-stone-800/80">
                   {/* 执方选择 */}

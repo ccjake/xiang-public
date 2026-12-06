@@ -1,6 +1,8 @@
 import type { LibraryGame, OpeningFilter } from '../data/gameLibrary';
 
 interface GameLibraryProps {
+  activeTab: 'browse' | 'compare';
+  setActiveTab: (tab: 'browse' | 'compare') => void;
   hidden: boolean;
   onBack: () => void;
   onOpenGame: (game: LibraryGame, startAnalysis: boolean, opening?: OpeningFilter, openingPath?: string) => void;

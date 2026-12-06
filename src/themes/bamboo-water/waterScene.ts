@@ -516,7 +516,8 @@ export function createWaterScene(
   canvas: HTMLCanvasElement,
   initialPhase: EntrancePhase,
   onSpawnSync?: (sync: SurfaceSpawnSync) => void,
-  onSpritesBaked?: (sprites: Record<string, string>) => void
+  onSpritesBaked?: (sprites: Record<string, string>) => void,
+  onFirstFrame?: () => void
 ): WaterSceneHandle {
   const perf = detectPerfProfile();
 
@@ -1126,6 +1127,8 @@ export function createWaterScene(
   let lastResizeW = -1;
   let lastResizeH = -1;
   let lastResizePr = -1;
+  let resizePending = false;
+  let firstFrameRendered = false;
 
   const render = () => {
     if (disposed) return;
@@ -1135,7 +1138,21 @@ export function createWaterScene(
     const leavesQuiet = leaves.every((l) => l.landedAt !== null && now - l.landedAt > 5000);
     const ripplesQuiet = now - lastDisturbance > 4500;
     const settled = phase === 'done' && leavesQuiet && ripplesQuiet && spritesBakedDispatched;
-    if (settled && frame % perf.settledFrameStride !== 0) return;
+    if (settled && !resizePending && frame % perf.settledFrameStride !== 0) return;
+
+    // 调整画布会清空默认帧缓冲，必须在同一次绘制中补上完整水面。
+    if (resizePending) {
+      resizePending = false;
+      renderer.setDrawingBufferSize(lastResizeW, lastResizeH, lastResizePr);
+      camera.aspect = lastResizeW / lastResizeH;
+      camera.updateProjectionMatrix();
+      renderer.getDrawingBufferSize(sizeScratch);
+      renderTarget.setSize(
+        Math.max(2, Math.round(sizeScratch.x * perf.rtScale)),
+        Math.max(2, Math.round(sizeScratch.y * perf.rtScale))
+      );
+      waterMaterial.uniforms.uResolution.value.copy(sizeScratch);
+    }
 
     // pull 阶段严格暂停后台预热与烘焙，避免镜头拉远 + 画线时发生 GPU 争抢与闪屏
     if (phase === 'spawn') {
@@ -1163,6 +1180,10 @@ export function createWaterScene(
     renderer.setRenderTarget(null);
     camera.layers.set(LAYER_ABOVE);
     renderer.render(scene, camera);
+    if (!firstFrameRendered && lastResizeW > 0) {
+      firstFrameRendered = true;
+      onFirstFrame?.();
+    }
   };
   raf = requestAnimationFrame(render);
 
@@ -1255,16 +1276,7 @@ export function createWaterScene(
       lastResizeW = width;
       lastResizeH = height;
       lastResizePr = pixelRatio;
-
-      renderer.setPixelRatio(pixelRatio);
-      renderer.setSize(width, height, false);
-      camera.aspect = width / height;
-      camera.updateProjectionMatrix();
-      renderer.getDrawingBufferSize(sizeScratch);
-      const rtW = Math.max(2, Math.round(sizeScratch.x * perf.rtScale));
-      const rtH = Math.max(2, Math.round(sizeScratch.y * perf.rtScale));
-      renderTarget.setSize(rtW, rtH);
-      waterMaterial.uniforms.uResolution.value.copy(sizeScratch);
+      resizePending = true;
     },
     dispose() {
       disposed = true;

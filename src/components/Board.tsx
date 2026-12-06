@@ -11,6 +11,7 @@
  */
 
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEntranceBoardBitmap } from './useEntranceBoardBitmap';
 import {
   BoardAnalysis,
   MoveQualityInfo,
@@ -454,7 +455,7 @@ const STAR_POSITIONS: ReadonlyArray<readonly [number, number]> = [
 export interface ReviewArrow {
   from: Position;
   to: Position;
-  kind: 'played-mistake' | 'engine-best';
+  kind: 'played-mistake' | 'engine-best' | 'only-move';
 }
 
 interface BoardProps {
@@ -628,16 +629,19 @@ export const Board: React.FC<BoardProps> = ({
   const surfaceHandoff =
     entrancePhase === 'spawn' && surfaceSpawn && (!water3d || svgHandoff);
 
-  // 入场镜头：先放大铺满视口贴近水面，再平滑拉远回到棋盘真实位置（移动端使用贴合视口的 1.04 倍率避免过度拉伸）
+  // 桌面额外推近按常规宽屏构图计算。超宽屏只再放大到水面本身铺满视口。
   const wrapRef = useRef<HTMLDivElement>(null);
   const [zoomTransform, setZoomTransform] = useState<string | null>(null);
   useLayoutEffect(() => {
     if (entrancePhase !== 'fall' || !wrapRef.current) return;
     const rect = wrapRef.current.getBoundingClientRect();
     const coverBoost = isMobileSurface ? 1.1 : camera.fallCoverBoost;
-    const scale =
-      Math.max(window.innerWidth / rect.width, window.innerHeight / rect.height) *
-      coverBoost;
+    const viewportWidth = window.innerWidth;
+    const viewportHeight = window.innerHeight;
+    const framingWidth = isMobileSurface ? viewportWidth : Math.min(viewportWidth, viewportHeight * 16 / 9);
+    const framedScale = Math.max(framingWidth / rect.width, viewportHeight / rect.height) * coverBoost;
+    const surfaceWidth = rect.width * (VIEW_W - 2 * SURFACE_INSET) / VIEW_W;
+    const scale = Math.max(framedScale, (viewportWidth + 2) / surfaceWidth);
     const dx = window.innerWidth / 2 - (rect.left + rect.width / 2);
     const dy = window.innerHeight / 2 - (rect.top + rect.height / 2);
     setZoomTransform(`translate3d(${dx}px, ${dy}px, 0) scale(${scale})`);
@@ -725,6 +729,12 @@ export const Board: React.FC<BoardProps> = ({
   };
 
   // 全程保持稳定 3D 合成层（translate3d + backfaceVisibility: hidden），绝不切回 transform: none 或中途增删 willChange
+  const zoomSurface = surfaceSpawn && water3d;
+  const boardBitmap = useEntranceBoardBitmap(
+    zoomSurface && entrancePhase === 'fall', zoomSurface && entrancePhase === 'pull',
+    VIEW_W, VIEW_H, ENTRANCE_PULL_MS
+  );
+  const bitmapPull = zoomSurface && entrancePhase === 'pull' && boardBitmap.ready;
   const wrapStyle: React.CSSProperties =
     entrancePhase === 'fall' && zoomTransform
       ? {
@@ -834,7 +844,7 @@ export const Board: React.FC<BoardProps> = ({
     <div
       ref={wrapRef}
       className="relative z-10 w-full max-w-[630px] mx-auto select-none"
-      style={wrapStyle}
+      style={zoomSurface ? undefined : wrapStyle}
     >
       <div
         className={`relative ${
@@ -872,27 +882,29 @@ export const Board: React.FC<BoardProps> = ({
                 : surfaceSpawn && water3d
                   ? 'none'
                   : undefined,
+            ...(zoomSurface ? wrapStyle : {}),
+          }}
+        />
+      )}
+      {zoomSurface && (entrancePhase === 'fall' || entrancePhase === 'pull') && (
+        <canvas
+          ref={boardBitmap.canvasRef}
+          aria-hidden
+          className="absolute inset-0 w-full h-full pointer-events-none"
+          style={{
+            ...wrapStyle,
+            visibility: bitmapPull ? 'visible' : 'hidden',
           }}
         />
       )}
       <svg
+        ref={boardBitmap.svgRef}
         viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
         className="relative block w-full h-auto touch-none sm:shadow-[0_22px_45px_rgba(0,0,0,0.55)] rounded-2xl"
-        style={
-          isMobileSurface
-            ? {
-                // fall 阶段保持 0.001（8bit 不可见但提前完成 SVG 静态纹理上传），pull 期间仅做纯 GPU opacity 淡入零重绘
-                opacity: entrancePhase === 'fall' ? 0.001 : 1,
-                transition:
-                  entrancePhase === 'pull'
-                    ? 'opacity 720ms cubic-bezier(0.33, 1, 0.68, 1) 180ms'
-                    : 'none',
-                transform: 'translate3d(0, 0, 0)',
-                backfaceVisibility: 'hidden',
-                WebkitBackfaceVisibility: 'hidden',
-              }
-            : undefined
-        }
+        style={zoomSurface ? {
+          ...wrapStyle,
+          opacity: entrancePhase === 'fall' || bitmapPull ? 0 : 1,
+        } : undefined}
         role="img"
         aria-label="中国象棋战术透视棋盘"
         onPointerDown={handleBoardPointerDown}
@@ -1040,17 +1052,20 @@ export const Board: React.FC<BoardProps> = ({
           <marker id="arrowReviewBest" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
             <path d="M 0 1 L 9.5 5 L 0 9 z" fill="#10b981" />
           </marker>
+          <marker id="arrowReviewOnlyMove" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 1 L 9.5 5 L 0 9 z" fill="#fbbf24" />
+          </marker>
         </defs>
 
         {/* ================= LAYER 1: 底层竹叶水面棋盘 ================= */}
         <g id="layer-board-base">
-          {/* 竹青玉外框（镂空盘面，露出下方 3D 水面）：桌面端逐层淡入，移动端由外层 SVG 整体合成层淡入 */}
+          {/* 竹青玉外框（镂空盘面，露出下方 3D 水面） */}
           <path
             d={RIM_PATH}
             fillRule="evenodd"
             fill="url(#jadeRimGrad)"
-            className={isMobileSurface ? undefined : motion.fade}
-            style={isMobileSurface ? undefined : { opacity: entrancePhase === 'fall' ? 0 : 1 }}
+            className={motion.fade}
+            style={{ opacity: entrancePhase === 'fall' ? 0 : 1 }}
           />
 
           <g clipPath="url(#boardSurfaceClip)">
@@ -1072,8 +1087,8 @@ export const Board: React.FC<BoardProps> = ({
               width={VIEW_W - 32}
               height={VIEW_H - 32}
               fill="url(#glassSheenGrad)"
-              className={isMobileSurface ? undefined : motion.fade}
-              style={isMobileSurface ? undefined : { opacity: entrancePhase === 'fall' ? 0 : 1 }}
+              className={motion.fade}
+              style={{ opacity: entrancePhase === 'fall' ? 0 : 1 }}
             />
 
             <rect
@@ -1082,8 +1097,8 @@ export const Board: React.FC<BoardProps> = ({
               width={VIEW_W - 32}
               height={VIEW_H - 32}
               fill="url(#glassBandGrad)"
-              className={isMobileSurface ? undefined : motion.fade}
-              style={isMobileSurface ? undefined : { opacity: entrancePhase === 'fall' ? 0 : 1 }}
+              className={motion.fade}
+              style={{ opacity: entrancePhase === 'fall' ? 0 : 1 }}
             />
           </g>
 
@@ -1097,18 +1112,19 @@ export const Board: React.FC<BoardProps> = ({
             stroke="#e8fff2"
             strokeOpacity="0.76"
             strokeWidth="1.4"
-            className={isMobileSurface ? undefined : motion.fade}
-            style={isMobileSurface ? undefined : { opacity: entrancePhase === 'fall' ? 0 : 1 }}
+            className={motion.fade}
+            style={{ opacity: entrancePhase === 'fall' ? 0 : 1 }}
           />
 
           <g
+            data-entrance-grid=""
             mask={
               entrancePhase === 'spawn' && surfaceSpawn && water3d && !mobileFastPath
                 ? 'url(#boardGridStoneMask)'
                 : undefined
             }
             className={
-              isMobileSurface
+              bitmapPull
                 ? undefined
                 : entrancePhase === 'fall'
                   ? motion.gridHidden
@@ -1429,21 +1445,22 @@ export const Board: React.FC<BoardProps> = ({
               />
             ))}
             {reviewArrows?.map((arrow, idx) => {
-              const isBest = arrow.kind === 'engine-best';
+              const isBest = arrow.kind !== 'played-mistake';
+              const isOnlyMove = arrow.kind === 'only-move';
               const seg = shortenSegment(
                 arrow.from,
                 arrow.to,
                 isBest ? 12 : PIECE_R + 2,
                 10
               );
-              const color = isBest ? '#10b981' : '#f43f5e';
+              const color = isOnlyMove ? '#fbbf24' : isBest ? '#10b981' : '#f43f5e';
               return (
                 <g key={`rev-arrow-${arrow.kind}-${idx}`}>
                   <circle
                     cx={toX(arrow.from.col)}
                     cy={toY(arrow.from.row)}
                     r={isBest ? 11 : PIECE_R + 5}
-                    fill={isBest ? '#10b981' : 'none'}
+                    fill={isBest ? color : 'none'}
                     fillOpacity={isBest ? 0.16 : 0}
                     stroke={color}
                     strokeWidth={isBest ? 2.2 : 2}
@@ -1461,7 +1478,8 @@ export const Board: React.FC<BoardProps> = ({
                     strokeLinecap="round"
                     opacity={isBest ? 0.92 : 0.8}
                     markerEnd={
-                      isBest ? 'url(#arrowReviewBest)' : 'url(#arrowReviewMistake)'
+                      isOnlyMove ? 'url(#arrowReviewOnlyMove)'
+                        : isBest ? 'url(#arrowReviewBest)' : 'url(#arrowReviewMistake)'
                     }
                   />
                 </g>

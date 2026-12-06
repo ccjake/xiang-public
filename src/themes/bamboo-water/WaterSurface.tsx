@@ -1,5 +1,5 @@
-import { useEffect, useRef } from 'react';
-import type { EntrancePhase, ThemeSurfaceHandle, ThemeSurfaceProps } from '../types';
+import { useEffect, useRef, useState } from 'react';
+import type { ThemeSurfaceHandle, ThemeSurfaceProps } from '../types';
 import { isMobileSurfaceMode } from './spriteCache';
 import type { WaterSceneHandle } from './waterScene';
 
@@ -8,7 +8,7 @@ import type { WaterSceneHandle } from './waterScene';
  * - 移动端上限 2.25（配合 2.1x 镜头贴近水面仍保持竹叶顺滑无锯齿；全阶段恒定避免重建帧缓冲）
  * - 低核桌面上限 1.5、高配桌面上限 2.0
  */
-function pixelRatioFor(_phase: EntrancePhase) {
+function surfacePixelRatio() {
   const dpr = window.devicePixelRatio || 1;
   if (isMobileSurfaceMode()) return Math.min(dpr, 2.25);
   const cores = navigator.hardwareConcurrency ?? 8;
@@ -29,6 +29,7 @@ export function WaterSurface({
 }: ThemeSurfaceProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [hasWaterFrame, setHasWaterFrame] = useState(false);
   const handleRef = useRef<WaterSceneHandle | null>(null);
   const phaseRef = useRef(phase);
   const onUnavailableRef = useRef(onUnavailable);
@@ -58,7 +59,8 @@ export function WaterSurface({
           },
           (sprites) => {
             onSpritesBakedRef.current?.(sprites);
-          }
+          },
+          () => setHasWaterFrame(true)
         );
         handleRef.current = handle;
         handle.setPieces(piecesRef.current ?? []);
@@ -70,7 +72,7 @@ export function WaterSurface({
           };
         }
         const applySize = () =>
-          handle.resize(container.clientWidth, container.clientHeight, pixelRatioFor(phaseRef.current));
+          handle.resize(container.clientWidth, container.clientHeight, surfacePixelRatio());
         applySize();
         observer = new ResizeObserver(applySize);
         observer.observe(container);
@@ -89,11 +91,7 @@ export function WaterSurface({
   }, [apiRef]);
 
   useEffect(() => {
-    const handle = handleRef.current;
-    const container = containerRef.current;
-    if (!handle || !container) return;
-    handle.setPhase(phase);
-    handle.resize(container.clientWidth, container.clientHeight, pixelRatioFor(phase));
+    handleRef.current?.setPhase(phase);
   }, [phase]);
 
   useEffect(() => {
@@ -105,7 +103,11 @@ export function WaterSurface({
       <canvas
         ref={canvasRef}
         className="block h-full w-full"
-        style={{ borderRadius: 'inherit' }}
+        style={{
+          borderRadius: 'inherit',
+          opacity: hasWaterFrame ? 1 : 0,
+          transition: 'opacity 180ms ease-out',
+        }}
       />
     </div>
   );
