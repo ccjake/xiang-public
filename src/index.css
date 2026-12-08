@@ -1,6 +1,115 @@
 @import "tailwindcss";
 
 @layer base {
+  :root {
+    --scrollbar-track: #142019;
+    --scrollbar-thumb: #3e7f5e;
+    --scrollbar-hover: #5ba37d;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  }
+
+  .opening-filter-select {
+    color-scheme: dark;
+  }
+
+  @supports (appearance: base-select) {
+    .opening-filter-select,
+    .opening-filter-select::picker(select) {
+      appearance: base-select;
+    }
+
+    .opening-filter-select::picker(select) {
+      max-block-size: min(18rem, 50dvh);
+      overflow-y: auto;
+      border: 1px solid #2a5a42;
+      border-radius: 0.75rem;
+      background: #101b14;
+      color: #d1fae5;
+      scrollbar-width: thin;
+      scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+    }
+
+    .opening-filter-select option {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      padding: 0.5rem 0.75rem;
+    }
+
+    .opening-select-caption {
+      min-inline-size: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .opening-option-rates {
+      display: flex;
+      flex: none;
+      align-items: center;
+      gap: 0.5rem;
+      margin-inline-start: auto;
+      font-size: 0.75rem;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .opening-option-rates > span {
+      display: inline-flex;
+      min-inline-size: 3.2rem;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 0.2rem;
+    }
+
+    .opening-dot-red {
+      color: #fb7185;
+    }
+
+    .opening-dot-black {
+      color: #080b09;
+      -webkit-text-stroke: 1px #a8a29e;
+    }
+
+    .opening-dot-draw {
+      color: #fbbf24;
+    }
+
+    .opening-filter-select::picker(select) {
+      max-inline-size: calc(100vw - 2rem);
+    }
+
+    .opening-filter-select option:is(:hover, :focus-visible, :checked) {
+      background: #204332;
+    }
+  }
+
+  @supports not (scrollbar-color: auto) {
+    ::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+
+    ::-webkit-scrollbar-track,
+    ::-webkit-scrollbar-corner {
+      background: var(--scrollbar-track);
+    }
+
+    ::-webkit-scrollbar-thumb {
+      border: 1px solid var(--scrollbar-track);
+      border-radius: 999px;
+      background: var(--scrollbar-thumb);
+    }
+
+    ::-webkit-scrollbar-thumb:hover {
+      background: var(--scrollbar-hover);
+    }
+  }
+
   html,
   body,
   #root {

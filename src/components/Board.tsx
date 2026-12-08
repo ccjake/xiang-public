@@ -560,7 +560,6 @@ export const Board: React.FC<BoardProps> = ({
 
   const spawnSchedule = useMemo(() => getSpawnSchedule(state.grid), [state.grid]);
   const [water3d, setWater3d] = useState(true);
-  const mobileFastPath = surfaceSpawn && water3d && isMobileSurface;
   const [svgHandoff, setSvgHandoff] = useState(false);
   const [bakedSprites, setBakedSprites] = useState<Record<string, string> | null>(() =>
     getCachedStoneSprites()
@@ -611,17 +610,16 @@ export const Board: React.FC<BoardProps> = ({
     }));
   }, [surfaceSpawn, piecesOnBoard, spawnSchedule]);
 
-  // surface 出场：桌面端待 3D 石子收干后淡入交接；移动端水位退至石顶时即柔滑浮现 2D 河石；WebGL 不可用则从 spawn 起直接淡入。
+  // surface 出场：待 3D 石子收干后淡入交接；WebGL 不可用则从 spawn 起直接淡入。
   useEffect(() => {
     if (entrancePhase !== 'spawn' || !surfaceSpawn || !water3d) {
       setSvgHandoff(entrancePhase === 'spawn' && surfaceSpawn && !water3d);
       return;
     }
     setSvgHandoff(false);
-    const delayMs = mobileFastPath ? spawnSchedule.emergeAtMs : spawnSchedule.handoffAtMs;
-    const timer = window.setTimeout(() => setSvgHandoff(true), delayMs);
+    const timer = window.setTimeout(() => setSvgHandoff(true), spawnSchedule.handoffAtMs);
     return () => window.clearTimeout(timer);
-  }, [entrancePhase, surfaceSpawn, water3d, mobileFastPath, spawnSchedule.emergeAtMs, spawnSchedule.handoffAtMs]);
+  }, [entrancePhase, surfaceSpawn, water3d, spawnSchedule.handoffAtMs]);
 
   const piecesVisible =
     entrancePhase === 'done' ||
@@ -945,8 +943,8 @@ export const Board: React.FC<BoardProps> = ({
             <rect x="16" y="16" width={VIEW_W - 32} height={VIEW_H - 32} rx="10" />
           </clipPath>
 
-          {/* 3D 石子破水阶段遮罩（仅桌面 3D 石子模式挂载；移动端无 3D 石子无需动态 SVG mask，消除闪屏与重绘） */}
-          {entrancePhase === 'spawn' && surfaceSpawn && water3d && !mobileFastPath && (
+          {/* 3D 石子破水阶段遮罩 */}
+          {entrancePhase === 'spawn' && surfaceSpawn && water3d && (
             <mask id="boardGridStoneMask">
               <rect x="0" y="0" width={VIEW_W} height={VIEW_H} fill="#ffffff" />
               {piecesOnBoard.map(({ piece, pos }) => (
@@ -1119,7 +1117,7 @@ export const Board: React.FC<BoardProps> = ({
           <g
             data-entrance-grid=""
             mask={
-              entrancePhase === 'spawn' && surfaceSpawn && water3d && !mobileFastPath
+              entrancePhase === 'spawn' && surfaceSpawn && water3d
                 ? 'url(#boardGridStoneMask)'
                 : undefined
             }
@@ -1645,8 +1643,6 @@ export const Board: React.FC<BoardProps> = ({
         {/* ================= LAYER 4 & 5: 棋子、安全光环与攻防重数角标 ================= */}
         <g
           id="layer-pieces-and-badges"
-          className={mobileFastPath && surfaceHandoff ? motion.pieceHandoff : undefined}
-          style={mobileFastPath && surfaceHandoff ? { animationDuration: '460ms' } : undefined}
         >
           {piecesVisible && piecesOnBoard.map(({ piece, pos }) => {
             const key = posKey(pos);
@@ -1718,7 +1714,7 @@ export const Board: React.FC<BoardProps> = ({
               <g
                 key={piece.id}
                 className={`${intro ? '' : 'piece-transition '}cursor-pointer${
-                  surfaceHandoff && !mobileFastPath ? ` ${motion.pieceHandoff}` : ''
+                  surfaceHandoff ? ` ${motion.pieceHandoff}` : ''
                 }`}
                 style={{ transform: `translate(${tx}px, ${ty}px)` }}
                 onClick={() => handleIntersectionClick(pos.row, pos.col)}

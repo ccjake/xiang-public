@@ -40,7 +40,6 @@ import {
   ALL_XIANGQI_FACES,
   STONE_LIGHT_CONFIG,
   STONE_SVG_RADIUS,
-  bakeFast2DStoneSprites,
   createBaseStoneMaps,
   createCarvedFaceTextures,
   createIncrementalStoneBaker,
@@ -530,9 +529,8 @@ export function createWaterScene(
   renderer.outputColorSpace = THREE.SRGBColorSpace;
 
   const scene = new THREE.Scene();
-  // 移动端不绘制 3D PBR 河石，跳过 PMREM 立方体卷积省下首帧初始化与显存开销
-  const envMap = perf.isMobile ? null : createPondEnvMap(renderer);
-  if (envMap) scene.environment = envMap.texture;
+  const envMap = createPondEnvMap(renderer);
+  scene.environment = envMap.texture;
   const camera = new THREE.PerspectiveCamera(FOV, 592 / 660, 0.05, 100);
 
   // 与 stoneAssets.bakeStoneSprites 完全共用一套三点自然天光，确保 3D 与 2D 烘焙零色差
@@ -649,14 +647,12 @@ export function createWaterScene(
     };
   });
 
-  // 按圆肩高度透视校正，确保 3D 卵石轮廓精准对准 SVG 格点（移动端走快速 2D 河石路径，跳过卵石网格构造）
+  // 按圆肩高度透视校正，确保 3D 卵石轮廓精准对准 SVG 格点
   const pieceF = FINAL_HEIGHT / (FINAL_HEIGHT - PIECE_SHOULDER_Y);
   const pieceRadius = STONE_SVG_RADIUS / pieceF;
-  const pebbleGeometries = perf.isMobile
-    ? []
-    : Array.from({ length: PEBBLE_VARIANTS }, (_, idx) =>
-        createPebbleGeometry(pieceRadius, idx * 1.9, perf.pebbleSegments, perf.pebbleDomeSteps)
-      );
+  const pebbleGeometries = Array.from({ length: PEBBLE_VARIANTS }, (_, idx) =>
+    createPebbleGeometry(pieceRadius, idx * 1.9, perf.pebbleSegments, perf.pebbleDomeSteps)
+  );
 
   const shadowGeometry = new THREE.PlaneGeometry(pieceRadius * 2.48, pieceRadius * 2.48);
   shadowGeometry.rotateX(-Math.PI / 2);
@@ -833,16 +829,6 @@ export function createWaterScene(
       onSpritesBaked?.(existing);
       return;
     }
-    if (perf.isMobile || !envMap) {
-      const baked = bakeFast2DStoneSprites(
-        ensureRedBase(),
-        ensureBlackBase(),
-        perf.spriteSize
-      );
-      spritesBakedDispatched = true;
-      onSpritesBaked?.(baked);
-      return;
-    }
     if (!incrementalBaker) {
       incrementalBaker = createIncrementalStoneBaker(
         renderer,
@@ -861,12 +847,7 @@ export function createWaterScene(
     }
   };
 
-  /**
-   * 分帧渐进预热状态机：
-   * - 移动端：仅在 fall 阶段分 3 帧生成基础石纹 + 零 readPixels 2D 河石贴图，跳过 32 枚 3D PBR 石子构建；
-   * - 桌面端：在 fall 阶段分帧完成 14 种法线 + 最小着色器编译 + 单遍 4x4 图集烘焙；
-   *   pull 镜头拉远阶段严格暂停后台预热，确保缩放与绘线零卡顿零闪屏。
-   */
+  /** 落叶阶段分帧准备石纹和贴图，拉远期间暂停预热。 */
   const runIncrementalPrep = (urgent: boolean) => {
     // 1. 红方基础石纹
     if (!redBaseMaps) {
@@ -877,14 +858,6 @@ export function createWaterScene(
     if (!blackBaseMaps) {
       ensureBlackBase();
       if (!urgent) return;
-    }
-
-    // 移动端快速通道：仅生成 2D 河石贴图，完全不构建 3D 石子与法线贴图
-    if (perf.isMobile) {
-      if (!spritesBakedDispatched) {
-        stepBakeSprites(ALL_XIANGQI_FACES.length);
-      }
-      return;
     }
 
     // 3. 逐帧生成 14 种棋面法线/刻槽贴图与材质（每帧 1 枚，urgent 时一次补齐）
@@ -1013,8 +986,6 @@ export function createWaterScene(
     }
   };
 
-  let mobileSpawnRippled = false;
-
   const updateWaterAndStones = (now: number, time: number) => {
     const spawnElapsed = phase === 'spawn' ? Math.max(0, now - spawnStart) : 0;
 
@@ -1027,20 +998,6 @@ export function createWaterScene(
     }
 
     water.position.y = waterLevel;
-
-    // 移动端不绘制 32 枚 3D PBR 石子，在水位退至拱顶时激起数圈轻柔涟漪即可配合 2D 河石柔滑浮现
-    if (perf.isMobile) {
-      if (phase === 'spawn' && !mobileSpawnRippled && waterLevel <= PIECE_TOP_Y) {
-        mobileSpawnRippled = true;
-        const step = Math.max(1, Math.floor(latestPieces.length / 6));
-        for (let i = 0; i < latestPieces.length; i += step) {
-          const p = latestPieces[i];
-          const w = svgToWorld(p.svgX, p.svgY);
-          addRipple(w.x, w.z, time + seeded(i * 5.1) * 0.22, 0.22);
-        }
-      }
-      return;
-    }
 
     // fall/pull 阶段与 done 阶段隐藏 3D 石子：先干净画出棋盘，进入 spawn 后再随水位退落由 Z-buffer 物理破水而出
     const showStones = phase === 'spawn';
@@ -1193,7 +1150,6 @@ export function createWaterScene(
       if (next === 'pull' && phase !== 'pull') pullStart = now;
       if (next === 'spawn' && phase !== 'spawn') {
         spawnStart = now;
-        mobileSpawnRippled = false;
         for (const s of stones) s.rippled = false;
       }
       if (next !== 'fall') {
@@ -1284,7 +1240,7 @@ export function createWaterScene(
       incrementalBaker?.dispose();
       incrementalBaker = null;
       scene.environment = null;
-      envMap?.dispose();
+      envMap.dispose();
       for (const s of stones) scene.remove(s.group);
       stones.length = 0;
       for (const g of pebbleGeometries) g.dispose();

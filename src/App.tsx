@@ -16,6 +16,7 @@ import {
 } from './components/SkillPracticeView';
 import { SkillTreeView } from './components/SkillTreeView';
 import { StartScreen, type StartStep } from './components/StartScreen';
+import { RecordImport } from './components/RecordImport';
 import { useBackNavigation } from './useBackNavigation';
 import { FEATURES } from './config/features';
 import {
@@ -128,6 +129,7 @@ export default function App() {
   const [startStep, setStartStep] = useState<StartStep>('menu');
   const [libraryTab, setLibraryTab] = useState<'browse' | 'compare'>('browse');
   const [libraryOpen, setLibraryOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [libraryRecord, setLibraryRecord] = useState<{
     summary: LibrarySummary;
     playablePlies: number;
@@ -386,14 +388,13 @@ export default function App() {
     setAtStart(true);
   };
 
-  const handleOpenLibraryGame = (
-    record: LibraryGame,
+  const openRecordReview = (
+    entries: HistoryEntry[],
+    summary: LibraryGame[0],
     startAnalysis: boolean,
     opening?: OpeningFilter,
     openingPath?: string,
   ) => {
-    const entries = rebuildLibraryHistory(record);
-    if (entries.length <= 1) throw new Error('这盘棋谱的首着无法回放。');
     stopReviewAnalysis();
     aiSparring.cancelSearch();
     useAIStore.getState().setEnabled(false);
@@ -403,7 +404,7 @@ export default function App() {
     loadHistorySnapshot(entries, 0);
     useReviewStore.getState().enterReview();
     setLibraryRecord({
-      summary: record[0],
+      summary,
       playablePlies: entries.length - 1,
       opening,
       openingPath,
@@ -415,6 +416,12 @@ export default function App() {
     setGameOverModalOpen(false);
     window.scrollTo(0, 0);
     if (startAnalysis) handleStartAIReview(true);
+  };
+
+  const handleOpenLibraryGame = (record: LibraryGame, startAnalysis: boolean, opening?: OpeningFilter, openingPath?: string) => {
+    const entries = rebuildLibraryHistory(record);
+    if (entries.length <= 1) throw new Error('这盘棋谱的首着无法回放。');
+    openRecordReview(entries, record[0], startAnalysis, opening, openingPath);
   };
 
   const handleEnterReview = useCallback(() => {
@@ -816,6 +823,7 @@ export default function App() {
 
   const showGame = !atStart;
   const closeLibrary = () => {
+    setImportOpen(false);
     setLibraryTab('browse');
     setLibraryOpen(false);
   };
@@ -828,6 +836,7 @@ export default function App() {
     backLayers.push(closeLibrary);
     if (libraryTab === 'compare') backLayers.push(() => setLibraryTab('browse'));
   }
+  if (importOpen) backLayers.push(() => setImportOpen(false));
   if (showGame) {
     backLayers.push(handleReturnToStart);
     if (activeView === 'skill-practice') backLayers.push(() => setActiveView('skill-tree'));
@@ -857,7 +866,7 @@ export default function App() {
       }`}
       style={{ backgroundColor: activeTheme.palette.pageBg }}
     >
-      {!showGame && !libraryOpen && (
+      {!showGame && !libraryOpen && !importOpen && (
         <StartScreen
           step={startStep}
           setStep={setStartStep}
@@ -873,13 +882,28 @@ export default function App() {
           onOpenSettings={() => setSettingsOpen(true)}
         />
       )}
+      {importOpen && (
+        <div hidden={showGame}>
+          <RecordImport onBack={() => setImportOpen(false)} onOpen={(entries, { tags }, index) => {
+            openRecordReview(entries, [
+              tags.Format || entries.length > 1 ? `导入棋谱 ${index + 1}` : '导入局面',
+              '', tags.Red ?? null, tags.Black ?? null, tags.Event ?? null,
+              tags.Date ?? null, tags.Result ?? '*', entries.length - 1, tags.ECCO ?? null,
+            ], false);
+          }} />
+        </div>
+      )}
 
       {FEATURES.library && libraryOpen && (
         <GameLibrary
-          hidden={showGame}
+          hidden={showGame || importOpen}
           activeTab={libraryTab}
           setActiveTab={setLibraryTab}
           onBack={closeLibrary}
+          onImportRecord={() => {
+            setImportOpen(true);
+            window.scrollTo(0, 0);
+          }}
           onOpenGame={handleOpenLibraryGame}
         />
       )}
@@ -1016,7 +1040,7 @@ export default function App() {
                   className="px-3 py-1.5 rounded-lg bg-stone-900 border border-stone-800 hover:border-stone-700 text-xs font-medium text-stone-200 hover:text-emerald-200 flex items-center gap-1.5 cursor-pointer transition-colors"
                 >
                   <ChevronLeft className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>{libraryRecord ? '返回棋谱查询' : '返回'}</span>
+                  <span>{importOpen ? '返回导入' : libraryRecord ? '返回棋谱查询' : '返回'}</span>
                 </button>
               </div>
             </div>
